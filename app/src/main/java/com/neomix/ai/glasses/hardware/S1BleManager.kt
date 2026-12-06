@@ -1,6 +1,7 @@
 package com.neomix.ai.glasses.hardware
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothA2dp
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
@@ -12,8 +13,12 @@ import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
+import androidx.core.content.ContextCompat
 import com.neomix.ai.glasses.util.DebugLogger
 import com.neomix.ai.glasses.util.LogCategory
 import kotlinx.coroutines.CompletableDeferred
@@ -126,6 +131,9 @@ class S1BleManager(private val context: Context) {
     private var savedReconnectName: String = ""
     @Volatile
     private var userInitiatedDisconnect: Boolean = false
+    @Volatile
+    private var isPassiveAutoConnect: Boolean = false
+    private var aclReceiverRegistered: Boolean = false
     private var autoReconnectJob: Job? = null
 
     private var gatt: BluetoothGatt? = null
@@ -140,16 +148,75 @@ class S1BleManager(private val context: Context) {
     fun isBluetoothEnabled(): Boolean = bluetoothAdapter?.isEnabled == true
 
     /**
-     * Enables automatic BLE recovery after unexpected link drops (e.g. GATT status 8 supervision timeout)
-     * whenever auto-reconnect is enabled and the user did not manually tap Disconnect.
+     * Enables battery-friendly BLE recovery after unexpected drops or power-off/on cycles:
+     * 1) Tries two quick direct reconnects for momentary RF drops.
+     * 2) Falls back to Android's zero-scan passive `autoConnect = true` controller whitelist
+     *    plus Classic Bluetooth ACL/A2DP connect events so powering the glasses back on wakes BLE immediately.
      */
     fun configureAutoReconnect(enabled: Boolean, address: String, name: String) {
         autoReconnectEnabled = enabled && address.isNotBlank()
         savedReconnectAddress = address
         savedReconnectName = name
+        ensureAclWakeReceiverRegistered()
         if (!autoReconnectEnabled) {
             autoReconnectJob?.cancel()
             autoReconnectJob = null
+        }
+    }
+
+    private fun ensureAclWakeReceiverRegistered() {
+        if (aclReceiverRegistered) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context, intent: Intent) {
+                if (!autoReconnectEnabled || userInitiatedDisconnect || !isBluetoothEnabled()) return
+                val dev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                } ?: return
+
+                if (intent.action == BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED) {
+                    val state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
+                    if (state != BluetoothProfile.STATE_CONNECTED) return
+                }
+
+                val targetAddr = savedReconnectAddress
+                val devName = runCatching { dev.name }.getOrNull().orEmpty()
+                val matchesTarget = (targetAddr.isNotBlank() && dev.address.equals(targetAddr, ignoreCase = true)) ||
+                    (savedReconnectName.isNotBlank() && devName.equals(savedReconnectName, ignoreCase = true)) ||
+                    devName.contains("Neomix", ignoreCase = true)
+                if (!matchesTarget) return
+
+                val st = _status.value.connectionState
+                if (st == BleConnectionState.DISCONNECTED || isPassiveAutoConnect) {
+                    val addrToConnect = targetAddr.ifBlank { dev.address }
+                    val nameToConnect = savedReconnectName.ifBlank { devName.ifBlank { addrToConnect } }
+                    DebugLogger.i(
+                        LogCategory.BLE,
+                        "Glasses Classic BT / ACL powered on ($devName); waking fast BLE reconnect..."
+                    )
+                    scope.launch {
+                        delay(450)
+                        if (!userInitiatedDisconnect && (_status.value.connectionState == BleConnectionState.DISCONNECTED || isPassiveAutoConnect)) {
+                            connectInternal(addrToConnect, nameToConnect, cancelAutoReconnect = true, useAutoConnect = false)
+                        }
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context.applicationContext,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            aclReceiverRegistered = true
         }
     }
 
@@ -161,19 +228,32 @@ class S1BleManager(private val context: Context) {
         if (autoReconnectJob?.isActive == true) return
 
         autoReconnectJob = scope.launch {
-            val delaysMs = listOf(2_000L, 4_000L, 8_000L, 15_000L, 25_000L)
-            for ((idx, waitMs) in delaysMs.withIndex()) {
-                delay(waitMs)
-                if (userInitiatedDisconnect || !autoReconnectEnabled || !isBluetoothEnabled()) break
-                val st = _status.value.connectionState
-                if (st == BleConnectionState.CONNECTED || st == BleConnectionState.CONNECTING) break
-                DebugLogger.i(LogCategory.BLE, "Auto-reconnecting BLE ($reason attempt ${idx + 1}/${delaysMs.size}) to $addr...")
-                connectInternal(addr, name, cancelAutoReconnect = false)
-                delay(4_500L)
-                if (_status.value.connectionState == BleConnectionState.CONNECTED) {
-                    DebugLogger.i(LogCategory.BLE, "BLE auto-reconnect succeeded!")
-                    break
+            if (isPassiveAutoConnect) {
+                delay(10_000L)
+            } else {
+                val quickDelaysMs = listOf(2_000L, 5_000L)
+                for ((idx, waitMs) in quickDelaysMs.withIndex()) {
+                    delay(waitMs)
+                    if (userInitiatedDisconnect || !autoReconnectEnabled || !isBluetoothEnabled()) return@launch
+                    val st = _status.value.connectionState
+                    if (st == BleConnectionState.CONNECTED || st == BleConnectionState.CONNECTING) return@launch
+                    DebugLogger.i(LogCategory.BLE, "Auto-reconnecting BLE ($reason attempt ${idx + 1}/${quickDelaysMs.size}) to $addr...")
+                    connectInternal(addr, name, cancelAutoReconnect = false, useAutoConnect = false)
+                    delay(5_500L)
+                    if (_status.value.connectionState == BleConnectionState.CONNECTED) {
+                        DebugLogger.i(LogCategory.BLE, "BLE auto-reconnect succeeded!")
+                        return@launch
+                    }
                 }
+            }
+            if (!userInitiatedDisconnect && autoReconnectEnabled && isBluetoothEnabled() &&
+                _status.value.connectionState != BleConnectionState.CONNECTED
+            ) {
+                DebugLogger.i(
+                    LogCategory.BLE,
+                    "Waiting passively via OS Bluetooth controller (autoConnect=true, minimal battery impact) until glasses power on ($addr)..."
+                )
+                connectInternal(addr, name, cancelAutoReconnect = false, useAutoConnect = true)
             }
         }
     }
@@ -250,16 +330,22 @@ class S1BleManager(private val context: Context) {
     }
 
     fun connect(address: String, displayName: String = "") {
-        connectInternal(address, displayName, cancelAutoReconnect = true)
+        connectInternal(address, displayName, cancelAutoReconnect = true, useAutoConnect = false)
     }
 
-    private fun connectInternal(address: String, displayName: String, cancelAutoReconnect: Boolean) {
+    private fun connectInternal(
+        address: String,
+        displayName: String,
+        cancelAutoReconnect: Boolean,
+        useAutoConnect: Boolean
+    ) {
         stopScan()
         if (cancelAutoReconnect) {
             autoReconnectJob?.cancel()
             autoReconnectJob = null
         }
         userInitiatedDisconnect = false
+        isPassiveAutoConnect = useAutoConnect
         val adapter = bluetoothAdapter ?: return
         val device = runCatching { adapter.getRemoteDevice(address) }.getOrNull() ?: run {
             val msg = "Invalid Bluetooth address: $address"
@@ -272,11 +358,11 @@ class S1BleManager(private val context: Context) {
             oldGatt?.disconnect()
             oldGatt?.close()
         }
-        if (device.bondState == BluetoothDevice.BOND_NONE) {
+        if (!useAutoConnect && device.bondState == BluetoothDevice.BOND_NONE) {
             val bondStarted = runCatching { device.createBond() }.getOrDefault(false)
             DebugLogger.i(LogCategory.BLE, "Device not bonded; createBond($address) -> $bondStarted")
         }
-        DebugLogger.i(LogCategory.BLE, "Connecting GATT to $displayName ($address)...")
+        DebugLogger.i(LogCategory.BLE, "Connecting GATT to $displayName ($address, autoConnect=$useAutoConnect)...")
         pendingInitDeferred?.complete(false)
         pendingInitDeferred = CompletableDeferred()
         _status.update {
@@ -288,11 +374,12 @@ class S1BleManager(private val context: Context) {
                 lastError = null
             )
         }
-        gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        gatt = device.connectGatt(context, useAutoConnect, gattCallback, BluetoothDevice.TRANSPORT_LE)
     }
 
     fun disconnect() {
         userInitiatedDisconnect = true
+        isPassiveAutoConnect = false
         autoReconnectJob?.cancel()
         autoReconnectJob = null
         val current = detachGattState()
@@ -661,6 +748,7 @@ class S1BleManager(private val context: Context) {
             }
 
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                isPassiveAutoConnect = false
                 DebugLogger.i(LogCategory.BLE, "GATT connected; requesting MTU 512")
                 gatt.requestMtu(512)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
