@@ -98,9 +98,11 @@ object DebugLogger {
         _entries.value = emptyList()
     }
 
-    fun exportText(filter: LogCategory? = null): String {
-        val list = _entries.value.let { items ->
-            if (filter == null) items else items.filter { it.category == filter }
+    fun exportText(filter: LogCategory? = null, onlyErrorsAndWarnings: Boolean = false): String {
+        val list = _entries.value.filter { entry ->
+            val matchesCat = filter == null || entry.category == filter
+            val matchesLevel = !onlyErrorsAndWarnings || entry.level == LogLevel.ERROR || entry.level == LogLevel.WARN
+            matchesCat && matchesLevel
         }
         return list.joinToString("\n") { it.formatLine() }
     }

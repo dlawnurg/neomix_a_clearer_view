@@ -346,19 +346,38 @@ class S1WifiMediaClient(private val context: Context) {
                     ContextCompat.RECEIVER_NOT_EXPORTED
                 )
 
-                try {
-                    manager.discoverPeers(channel, object : WifiP2pManager.ActionListener {
-                        override fun onSuccess() {
-                            DebugLogger.i(LogCategory.WIFI, "WifiP2pManager.discoverPeers started")
-                        }
+                fun startPeerDiscovery(attempt: Int) {
+                    try {
+                        manager.discoverPeers(channel, object : WifiP2pManager.ActionListener {
+                            override fun onSuccess() {
+                                DebugLogger.i(LogCategory.WIFI, "WifiP2pManager.discoverPeers started (attempt $attempt)")
+                            }
 
-                        override fun onFailure(reason: Int) {
-                            finish(false, "Wi-Fi Direct discoverPeers failed (reason=$reason). Ensure Wi-Fi & Location are ON.")
-                        }
-                    })
-                } catch (se: SecurityException) {
-                    finish(false, "Missing Nearby Wi-Fi / Location permission for discoverPeers: ${se.message}")
+                            override fun onFailure(reason: Int) {
+                                // Android Wi-Fi Direct often returns transient ERROR (0) or BUSY (2) right after cmd=39
+                                if ((reason == WifiP2pManager.ERROR || reason == WifiP2pManager.BUSY) && attempt < 3 && !finished.get()) {
+                                    DebugLogger.w(
+                                        LogCategory.WIFI,
+                                        "Wi-Fi Direct discoverPeers transient failure (reason=$reason attempt=$attempt/3); retrying..."
+                                    )
+                                    kotlinx.coroutines.CoroutineScope(cont.context).launch {
+                                        runCatching { manager.stopPeerDiscovery(channel, null) }
+                                        delay(1_100L)
+                                        if (!finished.get() && !connectStarted.get()) {
+                                            startPeerDiscovery(attempt + 1)
+                                        }
+                                    }
+                                } else {
+                                    finish(false, "Wi-Fi Direct discoverPeers failed (reason=$reason). Ensure Wi-Fi & Location are ON.")
+                                }
+                            }
+                        })
+                    } catch (se: SecurityException) {
+                        finish(false, "Missing Nearby Wi-Fi / Location permission for discoverPeers: ${se.message}")
+                    }
                 }
+
+                startPeerDiscovery(attempt = 1)
 
                 // Periodic poll fallback for devices where sticky/delayed broadcasts lag
                 kotlinx.coroutines.CoroutineScope(cont.context).launch {
@@ -656,10 +675,13 @@ class S1WifiMediaClient(private val context: Context) {
         val errors = mutableListOf<String>()
         var reachableBaseUrl: String? = null
 
-        // Probe candidate hosts to see which local IP is reachable
+        // Use a shorter connect timeout when scanning multiple fallback IPs so unreachable hosts fail fast
+        val probeClient = client.newBuilder()
+            .connectTimeout(2_000, TimeUnit.MILLISECONDS)
+            .build()
         for (host in hosts) {
             val xmlUrl = "$host/?custom=1&cmd=3015"
-            val probe = runCatching { executeGet(xmlUrl) }
+            val probe = runCatching { executeGet(xmlUrl, customClient = probeClient) }
             probe.onSuccess { body ->
                 reachableBaseUrl = host
                 DebugLogger.i(LogCategory.WIFI, "HTTP 200 from $xmlUrl (len=${body.length}): ${body.take(220).replace("\n", " ")}")
@@ -867,9 +889,9 @@ class S1WifiMediaClient(private val context: Context) {
         return candidate
     }
 
-    private fun executeGet(url: String): String {
+    private fun executeGet(url: String, customClient: OkHttpClient = client): String {
         val req = Request.Builder().url(url).build()
-        client.newCall(req).execute().use { resp ->
+        customClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("HTTP ${resp.code} for $url")
             return resp.body?.string().orEmpty()
         }

@@ -7,6 +7,7 @@ import com.neomix.ai.glasses.data.AppSettings
 import com.neomix.ai.glasses.hardware.JpegDataAssembler
 import com.neomix.ai.glasses.hardware.S1BleProtocol
 import com.neomix.ai.glasses.util.DebugLogger
+import com.neomix.ai.glasses.util.LogCategory
 import io.github.jaredmdobson.concentus.OpusApplication
 import io.github.jaredmdobson.concentus.OpusEncoder
 import org.junit.Assert.assertArrayEquals
@@ -192,5 +193,19 @@ class S1BleProtocolTest {
         assertNotNull(decoded)
         assertEquals(16_000, decoded!!.sampleRate)
         assertArrayEquals(pcm, decoded.pcm16Mono)
+    }
+
+    @Test
+    fun debugLoggerExportFiltersErrorsAndWarningsOnly() {
+        DebugLogger.clear()
+        DebugLogger.i(LogCategory.BLE, "Info line")
+        DebugLogger.w(LogCategory.WIFI, "Warn line")
+        DebugLogger.e(LogCategory.AI, "Error line")
+
+        val filtered = DebugLogger.exportText(onlyErrorsAndWarnings = true)
+        assertTrue(!filtered.contains("Info line"))
+        assertTrue(filtered.contains("Warn line"))
+        assertTrue(filtered.contains("Error line"))
+        DebugLogger.clear()
     }
 }

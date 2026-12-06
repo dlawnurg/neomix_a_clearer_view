@@ -37,6 +37,11 @@ class NeoMixApp : Application() {
 
         appScope.launch {
             settingsRepository.settingsFlow.collectLatest { settings ->
+                bleManager.configureAutoReconnect(
+                    enabled = settings.autoReconnect,
+                    address = settings.pairedDeviceAddress,
+                    name = settings.pairedDeviceName
+                )
                 orchestrator.updateSettings(settings)
             }
         }

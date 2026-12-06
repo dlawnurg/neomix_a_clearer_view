@@ -216,6 +216,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             app.wifiClient.sessionMutex.withLock {
                 var st = app.bleManager.status.value
                 if (st.connectionState != BleConnectionState.CONNECTED) {
+                    val saved = app.settingsRepository.settingsFlow.first()
+                    if (saved.pairedDeviceAddress.isNotBlank() && app.bleManager.isBluetoothEnabled()) {
+                        app.wifiClient.setSyncStatus("Reconnecting BLE to glasses before Wi-Fi sync...")
+                        app.bleManager.connect(saved.pairedDeviceAddress, saved.pairedDeviceName)
+                        val deadline = System.currentTimeMillis() + 5_000L
+                        while (System.currentTimeMillis() < deadline &&
+                            app.bleManager.status.value.connectionState != BleConnectionState.CONNECTED
+                        ) {
+                            delay(150)
+                        }
+                        st = app.bleManager.status.value
+                    }
+                }
+                if (st.connectionState != BleConnectionState.CONNECTED) {
                     app.wifiClient.setSyncError("Glasses BLE is not connected. Connect on Glasses tab or enter SSID manually below.")
                     return@withLock
                 }
