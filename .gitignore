@@ -1,0 +1,26 @@
+# Gradle & Android build artifacts
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+
+# Local machine / IDE configs
+local.properties
+.idea/
+*.iml
+.DS_Store
+*.log
+*.hprof
+.cxx/
+.externalNativeBuild/
+
+# Keystores & secrets (never commit signing keys or API keys)
+*.jks
+*.keystore
+apikeys.properties

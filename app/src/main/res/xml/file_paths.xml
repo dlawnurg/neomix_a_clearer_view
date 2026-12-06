@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="glasses_media" path="glasses_media/" />
+    <cache-path name="ai_cache" path="ai_cache/" />
+</paths>
