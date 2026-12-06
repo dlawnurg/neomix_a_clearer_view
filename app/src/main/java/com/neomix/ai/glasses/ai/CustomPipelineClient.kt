@@ -134,16 +134,23 @@ class CustomPipelineClient : AiVoiceVisionClient {
         fileName: String,
         frames: List<ByteArray>,
         durationMs: Long,
-        prompt: String
+        prompt: String,
+        audioWavBytes: ByteArray
     ) {
-        if (frames.isEmpty()) {
-            _events.emit(AiClientEvent.Error("Could not extract frames from $fileName"))
+        _events.emit(AiClientEvent.StateChanged(AiConnectionState.THINKING, "Analyzing $fileName..."))
+        val audioTranscript = if (audioWavBytes.isNotEmpty()) {
+            transcribeAudioBytes(audioWavBytes, "$fileName.wav", "audio/wav").getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+        if (frames.isEmpty() && audioTranscript == null) {
+            _events.emit(AiClientEvent.Error("Could not extract frames or audio from $fileName"))
             return
         }
         val secLabel = if (durationMs > 0) "${(durationMs / 1000.0).toInt().coerceAtLeast(1)}s" else "unknown length"
-        _events.emit(AiClientEvent.StateChanged(AiConnectionState.THINKING, "Analyzing $fileName..."))
+        val audioNote = if (audioTranscript != null) "\nAudio track transcript: \"$audioTranscript\"" else ""
         runVisionChatAndSpeak(
-            "These ${frames.size} keyframes span a $secLabel smart-glasses video ($fileName). $prompt",
+            "These ${frames.size} keyframes span a $secLabel smart-glasses video ($fileName).$audioNote\n$prompt",
             frames
         )
     }

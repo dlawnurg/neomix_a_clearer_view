@@ -68,9 +68,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -865,7 +868,7 @@ private fun SensorSwitchRow(
 fun AiSetupScreen(
     uiState: MainUiState,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
-    onReconnectAi: () -> Unit,
+    onApplyAndReconnect: (String, String) -> Unit,
     onRefreshAudioRoute: () -> Unit
 ) {
     val s = uiState.settings
@@ -875,6 +878,38 @@ fun AiSetupScreen(
     var customLanguageDraft by remember { mutableStateOf(s.responseLanguage) }
     var promptEdited by remember { mutableStateOf(false) }
     var langEdited by remember { mutableStateOf(false) }
+
+    LaunchedEffect(s.systemPrompt) {
+        if (!promptEdited) systemPromptDraft = s.systemPrompt
+    }
+    LaunchedEffect(s.responseLanguage) {
+        if (!langEdited) customLanguageDraft = s.responseLanguage
+    }
+
+    val latestPromptDraft by rememberUpdatedState(systemPromptDraft)
+    val latestLangDraft by rememberUpdatedState(customLanguageDraft)
+    val latestPromptEdited by rememberUpdatedState(promptEdited)
+    val latestLangEdited by rememberUpdatedState(langEdited)
+    val latestSavedPrompt by rememberUpdatedState(s.systemPrompt)
+    val latestSavedLang by rememberUpdatedState(s.responseLanguage)
+
+    // Auto-persist edited prompt/language if the user leaves the Setup tab without pressing Save
+    DisposableEffect(Unit) {
+        onDispose {
+            val nextPrompt = latestPromptDraft.trim()
+            val nextLang = latestLangDraft.trim()
+            val shouldSavePrompt = latestPromptEdited && nextPrompt.isNotEmpty() && nextPrompt != latestSavedPrompt
+            val shouldSaveLang = latestLangEdited && nextLang.isNotEmpty() && nextLang != latestSavedLang
+            if (shouldSavePrompt || shouldSaveLang) {
+                onUpdateSettings { cur ->
+                    cur.copy(
+                        systemPrompt = if (shouldSavePrompt) nextPrompt else cur.systemPrompt,
+                        responseLanguage = if (shouldSaveLang) nextLang else cur.responseLanguage
+                    )
+                }
+            }
+        }
+    }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1176,14 +1211,9 @@ fun AiSetupScreen(
             onClick = {
                 val promptToSave = systemPromptDraft.trim().ifEmpty { s.systemPrompt }
                 val langToSave = customLanguageDraft.trim().ifEmpty { s.responseLanguage }
-                if (promptToSave != s.systemPrompt || langToSave != s.responseLanguage) {
-                    promptEdited = false
-                    langEdited = false
-                    onUpdateSettings {
-                        it.copy(systemPrompt = promptToSave, responseLanguage = langToSave)
-                    }
-                }
-                onReconnectAi()
+                promptEdited = false
+                langEdited = false
+                onApplyAndReconnect(promptToSave, langToSave)
             },
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth()

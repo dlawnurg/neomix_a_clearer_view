@@ -189,8 +189,8 @@ class MainActivity : ComponentActivity() {
                             3 -> AiSetupScreen(
                                 uiState = uiState,
                                 onUpdateSettings = viewModel::updateSettings,
-                                onReconnectAi = {
-                                    viewModel.reconnectAi()
+                                onApplyAndReconnect = { prompt, lang ->
+                                    viewModel.applyAiSetupAndReconnect(prompt, lang)
                                     currentTab = 0
                                 },
                                 onRefreshAudioRoute = viewModel::refreshAudioRoute

@@ -188,6 +188,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { app.orchestrator.reconnectAi() }
     }
 
+    fun applyAiSetupAndReconnect(systemPrompt: String, responseLanguage: String) {
+        viewModelScope.launch {
+            app.settingsRepository.updateSettings { cur ->
+                cur.copy(
+                    systemPrompt = systemPrompt.ifBlank { cur.systemPrompt },
+                    responseLanguage = responseLanguage.ifBlank { cur.responseLanguage }
+                )
+            }
+            val latest = app.settingsRepository.settingsFlow.first()
+            app.orchestrator.applySettingsAndReconnect(latest)
+        }
+    }
+
     fun ensureAiReady() = app.orchestrator.ensureAiReadyIfConfigured()
 
     fun stopAiAudio() = app.orchestrator.stopAiAudio()
@@ -358,8 +371,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!item.isVideo && !item.isAudio && settings.autoAnalyzeSyncedPhotos) {
             app.orchestrator.sendPhotoToAi(
                 file.readBytes(),
-                app.orchestrator.buildPhotoFeedbackPrompt("Analyze this newly synced photo from my smart glasses.")
+                "Analyze this newly synced photo from my smart glasses."
             )
+        } else if (item.isVideo && settings.autoSyncAndDescribeNewPhotos) {
+            app.orchestrator.sendVideoFileToAi(file)
         } else if (item.isAudio && settings.autoTranscribeAudioNotes) {
             app.orchestrator.sendAudioFileToAi(file)
         }

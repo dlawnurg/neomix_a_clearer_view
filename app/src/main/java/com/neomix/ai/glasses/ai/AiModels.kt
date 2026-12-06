@@ -53,7 +53,8 @@ interface AiVoiceVisionClient {
         fileName: String,
         frames: List<ByteArray>,
         durationMs: Long,
-        prompt: String
+        prompt: String,
+        audioWavBytes: ByteArray = ByteArray(0)
     ) {
         val firstFrame = frames.firstOrNull()
         if (firstFrame != null) {

@@ -507,7 +507,8 @@ class GeminiLiveClient : AiVoiceVisionClient {
         fileName: String,
         frames: List<ByteArray>,
         durationMs: Long,
-        prompt: String
+        prompt: String,
+        audioWavBytes: ByteArray
     ) {
         val settings = lastSettings
         val apiKey = settings?.geminiApiKey?.trim().orEmpty()
@@ -516,29 +517,39 @@ class GeminiLiveClient : AiVoiceVisionClient {
             return
         }
 
-        _events.emit(AiClientEvent.StateChanged(AiConnectionState.THINKING, "Analyzing video $fileName..."))
+        _events.emit(AiClientEvent.StateChanged(AiConnectionState.THINKING, "Analyzing video & audio $fileName..."))
         val restModel = preferredGeminiRestModel(settings)
         val mimeType = when (fileName.substringAfterLast('.', "").lowercase()) {
             "mov" -> "video/quicktime"
             "avi" -> "video/x-msvideo"
             else -> "video/mp4"
         }
+        val inlineAudioPart = audioWavBytes
+            .takeIf { it.isNotEmpty() && it.size <= 6 * 1024 * 1024 }
+            ?.let { wav ->
+                JSONObject().put("inlineData", JSONObject().apply {
+                    put("mimeType", "audio/wav")
+                    put("data", Base64.encodeToString(wav, Base64.NO_WRAP))
+                })
+            }
 
-        // 1. Native MP4 inline upload (visuals + audio track) when under 8 MB
-        if (videoBytes.isNotEmpty() && videoBytes.size <= 8 * 1024 * 1024) {
+        // 1. Native MP4 inline upload + extracted WAV audio when total binary payload <= 9 MB
+        val inlineTotalBytes = videoBytes.size + (if (inlineAudioPart != null) audioWavBytes.size else 0)
+        if (videoBytes.isNotEmpty() && videoBytes.size <= 8 * 1024 * 1024 && inlineTotalBytes <= 9 * 1024 * 1024) {
             val nativeParts = JSONArray().apply {
                 put(JSONObject().put("inlineData", JSONObject().apply {
                     put("mimeType", mimeType)
                     put("data", Base64.encodeToString(videoBytes, Base64.NO_WRAP))
                 }))
+                if (inlineAudioPart != null) put(inlineAudioPart)
                 put(JSONObject().put("text", prompt))
             }
-            if (runGenerateContentMultimodal(restModel, apiKey, settings, nativeParts, "video ($fileName)")) {
+            if (runGenerateContentMultimodal(restModel, apiKey, settings, nativeParts, "video+audio ($fileName)")) {
                 return
             }
         }
 
-        // 2. Files API upload for larger videos (8..50 MB) so both audio and full motion are analyzed.
+        // 2. Files API upload for larger videos (8..50 MB) + extracted WAV audio track.
         // Always delete the remote file after inference so private captures do not persist server-side.
         if (videoBytes.isNotEmpty() && videoBytes.size <= 50 * 1024 * 1024) {
             val uploaded = uploadMediaToGeminiFilesApi(videoBytes, mimeType, fileName, apiKey)
@@ -549,6 +560,7 @@ class GeminiLiveClient : AiVoiceVisionClient {
                             put("mimeType", mimeType)
                             put("fileUri", uploaded.first)
                         }))
+                        if (inlineAudioPart != null) put(inlineAudioPart)
                         put(JSONObject().put("text", prompt))
                     }
                     if (runGenerateContentMultimodal(restModel, apiKey, settings, uploadedParts, "video File API ($fileName)")) {
@@ -560,8 +572,8 @@ class GeminiLiveClient : AiVoiceVisionClient {
             }
         }
 
-        // Fallback or large video: analyze extracted keyframes together via Gemini REST
-        if (frames.isNotEmpty()) {
+        // 3. Fallback: analyze extracted keyframes together with the extracted audio track via Gemini REST
+        if (frames.isNotEmpty() || inlineAudioPart != null) {
             val secLabel = if (durationMs > 0) "${(durationMs / 1000.0).toInt().coerceAtLeast(1)}s" else "unknown length"
             val frameParts = JSONArray().apply {
                 frames.forEach { jpeg ->
@@ -570,22 +582,24 @@ class GeminiLiveClient : AiVoiceVisionClient {
                         put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP))
                     }))
                 }
+                if (inlineAudioPart != null) put(inlineAudioPart)
                 put(
                     JSONObject().put(
                         "text",
-                        "These ${frames.size} keyframes span a $secLabel smart-glasses video ($fileName). $prompt"
+                        "These ${frames.size} keyframes and extracted audio track come from a $secLabel smart-glasses video ($fileName). $prompt"
                     )
                 )
             }
-            if (runGenerateContentMultimodal(restModel, apiKey, settings, frameParts, "video keyframes ($fileName)")) {
+            if (runGenerateContentMultimodal(restModel, apiKey, settings, frameParts, "video keyframes+audio ($fileName)")) {
                 return
             }
-            // Final fallback: stream middle frame on live WS
-            sendImageWithPrompt(frames[frames.size / 2], prompt)
-            return
+            if (frames.isNotEmpty()) {
+                sendImageWithPrompt(frames[frames.size / 2], prompt)
+                return
+            }
         }
 
-        val err = "Could not analyze video $fileName (exceeds 9MB inline limit and no keyframes extracted)"
+        val err = "Could not analyze video $fileName (no upload path or keyframes/audio succeeded)"
         _events.emit(AiClientEvent.Error(err))
         _events.emit(AiClientEvent.StateChanged(AiConnectionState.ERROR, err))
     }

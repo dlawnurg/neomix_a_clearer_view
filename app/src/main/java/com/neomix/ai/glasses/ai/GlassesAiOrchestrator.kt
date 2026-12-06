@@ -110,16 +110,21 @@ class GlassesAiOrchestrator(
         }
         if (providerChanged || ((noteModeChanged || languageChanged || systemPromptChanged) && _aiState.value != AiConnectionState.IDLE)) {
             scope.launch {
-                disconnectAi()
-                if (hasActiveKey(settings)) {
-                    ensureAiConnected()
-                }
+                reconnectAi()
             }
         } else if (keyNewlySet && _aiState.value == AiConnectionState.IDLE) {
             scope.launch {
                 delay(600)
                 ensureAiConnected()
             }
+        }
+    }
+
+    /** Updates live settings and reconnects the active AI provider without DataStore race conditions. */
+    suspend fun applySettingsAndReconnect(settings: AppSettings) {
+        updateSettings(settings)
+        if (hasActiveKey(settings)) {
+            reconnectAi()
         }
     }
 
@@ -132,37 +137,55 @@ class GlassesAiOrchestrator(
         }
     }
 
+    private fun customStyleOrNull(s: AppSettings = currentSettings): String? {
+        val trimmed = s.systemPrompt.trim()
+        val defaultPrompt = AppSettings().systemPrompt.trim()
+        return trimmed.takeIf { it.isNotEmpty() && it != defaultPrompt }
+    }
+
+    /**
+     * Appends the configured language and custom assistant style instructions to user-turn
+     * prompts so both Gemini Live and REST models consistently respect style (e.g. "be funny")
+     * even alongside default capture prompts.
+     */
+    fun decoratePromptWithPreferences(
+        base: String,
+        includeDefaultStyleHint: Boolean = true,
+        s: AppSettings = currentSettings
+    ): String {
+        val directives = mutableListOf<String>()
+        val style = if (includeDefaultStyleHint) customStyleOrNull(s) else null
+        if (style != null) {
+            directives.add("Follow your configured assistant style strictly: ${style.take(300)}")
+        }
+        val lang = s.responseLanguage.trim()
+        if (lang.isNotBlank() && !lang.startsWith("Auto", ignoreCase = true)) {
+            directives.add("Respond in $lang.")
+        }
+        return if (directives.isEmpty()) base else "$base\n[${directives.joinToString(" ")}]"
+    }
+
     fun buildPhotoFeedbackPrompt(
         base: String = "Analyze this photo from my smart glasses and describe what you see."
-    ): String {
-        val lang = currentSettings.responseLanguage.trim()
-        return if (lang.isBlank() || lang.startsWith("Auto", ignoreCase = true)) {
-            base
-        } else {
-            "$base Respond in $lang."
-        }
-    }
+    ): String = decoratePromptWithPreferences(base)
 
     fun buildAudioNotePrompt(customPrompt: String? = null): String {
         val base = customPrompt?.takeIf { it.isNotBlank() }
             ?: "Transcribe this voice note accurately, then summarize the key points and any action items."
-        val lang = currentSettings.responseLanguage.trim()
-        return if (lang.isBlank() || lang.startsWith("Auto", ignoreCase = true)) {
-            base
-        } else {
-            "$base Write your summary and spoken response in $lang."
-        }
+        return decoratePromptWithPreferences(base)
     }
 
     fun buildVideoAnalysisPrompt(customPrompt: String? = null): String {
         val base = customPrompt?.takeIf { it.isNotBlank() }
-            ?: "Describe what happens in this video from my smart glasses, highlighting key actions, text, objects, and audio context."
-        return buildPhotoFeedbackPrompt(base)
+            ?: "Analyze both the visuals and the audio track of this video from my smart glasses. Describe what is happening visually (actions, scene, objects, text), listen carefully to the audio (transcribe or summarize any spoken words, dialogue, and key sounds), and combine both visual and audio context in your response."
+        return decoratePromptWithPreferences(base)
     }
 
     private fun effectiveSettings(s: AppSettings): AppSettings {
         val parts = mutableListOf<String>()
-        if (s.systemPrompt.isNotBlank()) parts.add(s.systemPrompt.trim())
+        if (s.systemPrompt.isNotBlank()) {
+            parts.add("[Assistant Style & Persona — follow strictly in every response]:\n${s.systemPrompt.trim()}")
+        }
         parts.add("[Feedback Language]: ${languageDirective(s)}")
         if (s.continuousVoiceSession) {
             parts.add(
@@ -250,7 +273,7 @@ class GlassesAiOrchestrator(
         }
     }
 
-    fun capturePhotoAndAskAi(prompt: String = "What am I looking at? Give a concise, helpful response.") {
+    fun capturePhotoAndAskAi(prompt: String = "What am I looking at?") {
         val resolvedPrompt = buildPhotoFeedbackPrompt(prompt)
         scope.launch {
             ensureAiConnected()
@@ -320,20 +343,22 @@ class GlassesAiOrchestrator(
             }
             val thumb = extracted.frames.getOrNull(extracted.frames.size / 2)
             val secLabel = if (extracted.durationMs > 0) "${(extracted.durationMs / 1000.0).toInt().coerceAtLeast(1)}s, " else ""
+            val audioLabel = if (extracted.audioWavBytes.isNotEmpty()) ", audio ${(extracted.audioWavBytes.size / 1024)} KB" else ""
             appendMessage(
                 AiChatMessage(
                     role = MessageRole.USER,
-                    text = "[Video: ${file.name} (${secLabel}${file.length() / 1024} KB)]\n$resolvedPrompt",
+                    text = "[Video: ${file.name} (${secLabel}${file.length() / 1024} KB$audioLabel)]\n$resolvedPrompt",
                     imageBytes = thumb
                 )
             )
-            _statusDetail.value = "Analyzing video ${file.name}..."
+            _statusDetail.value = "Analyzing video & audio ${file.name}..."
             activeClient().sendVideoFileWithPrompt(
                 videoBytes = rawVideoBytes,
                 fileName = file.name,
                 frames = extracted.frames,
                 durationMs = extracted.durationMs,
-                prompt = resolvedPrompt
+                prompt = resolvedPrompt,
+                audioWavBytes = extracted.audioWavBytes
             )
         }
     }
@@ -362,6 +387,7 @@ class GlassesAiOrchestrator(
 
     fun sendTextToAi(text: String) {
         if (text.isBlank()) return
+        val promptForAi = decoratePromptWithPreferences(text)
         scope.launch {
             ensureAiConnected()
             val photo = pendingPhotoBytes.also { pendingPhotoBytes = null }
@@ -373,7 +399,7 @@ class GlassesAiOrchestrator(
                     imageBytes = photo
                 )
             )
-            activeClient().sendTextPrompt(text, photo)
+            activeClient().sendTextPrompt(promptForAi, photo)
         }
     }
 
@@ -677,7 +703,7 @@ class GlassesAiOrchestrator(
                                 _statusDetail.value = "Asking AI to describe ${target.name}..."
                                 sendPhotoToAi(
                                     bytes,
-                                    buildPhotoFeedbackPrompt("I just took this photo on my smart glasses. Describe clearly what is in the picture.")
+                                    "I just took this photo on my smart glasses. Describe what is in the picture."
                                 )
                             }.onFailure { err ->
                                 val msg = "Auto-download failed for ${target.name}: ${err.message}"

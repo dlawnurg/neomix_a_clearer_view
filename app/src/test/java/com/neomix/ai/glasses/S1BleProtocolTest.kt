@@ -177,4 +177,20 @@ class S1BleProtocolTest {
         assertNotNull(recovered)
         assertArrayEquals(valid, recovered)
     }
+
+    @Test
+    fun wavEncodeAndDecodeRoundTripPreservesPcmSamples() {
+        val pcm = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(1234.toShort())
+            putShort((-2345).toShort())
+            putShort(32000.toShort())
+            putShort(0.toShort())
+        }.array()
+        val wav = WavAudioUtils.encodeMonoPcm16ToWav(pcm, sampleRate = 16_000)
+        assertEquals(44 + pcm.size, wav.size)
+        val decoded = WavAudioUtils.parseWavToMonoPcm16(wav, targetSampleRate = 16_000)
+        assertNotNull(decoded)
+        assertEquals(16_000, decoded!!.sampleRate)
+        assertArrayEquals(pcm, decoded.pcm16Mono)
+    }
 }

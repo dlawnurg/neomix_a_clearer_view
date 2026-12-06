@@ -267,27 +267,7 @@ class OpenAiRealtimeClient : AiVoiceVisionClient {
         }
         _events.emit(AiClientEvent.StateChanged(AiConnectionState.THINKING, "Transcribing $fileName..."))
 
-        val whisperResult = withContext(Dispatchers.IO) {
-            runCatching {
-                val mime = WavAudioUtils.inferAudioMimeType(fileName)
-                val multipart = MultipartBody.Builder()
-                    .setType(MultipartBody.FORM)
-                    .addFormDataPart("file", fileName, audioBytes.toRequestBody(mime.toMediaType()))
-                    .addFormDataPart("model", "whisper-1")
-                    .build()
-                val req = Request.Builder()
-                    .url("https://api.openai.com/v1/audio/transcriptions")
-                    .addHeader("Authorization", "Bearer $apiKey")
-                    .post(multipart)
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    val bodyStr = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) error("HTTP ${resp.code}: ${bodyStr.take(200)}")
-                    JSONObject(bodyStr).optString("text").trim()
-                }
-            }
-        }
-
+        val whisperResult = transcribeAudioWithWhisper(audioBytes, fileName, apiKey)
         val transcript = whisperResult.getOrNull().orEmpty()
         if (whisperResult.isSuccess && transcript.isNotEmpty()) {
             _events.emit(AiClientEvent.UserTranscript("[Voice Note ($fileName)]: $transcript"))
@@ -315,19 +295,56 @@ class OpenAiRealtimeClient : AiVoiceVisionClient {
         }
     }
 
+    private suspend fun transcribeAudioWithWhisper(
+        audioBytes: ByteArray,
+        fileName: String,
+        apiKey: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val mime = WavAudioUtils.inferAudioMimeType(fileName)
+            val multipart = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("file", fileName, audioBytes.toRequestBody(mime.toMediaType()))
+                .addFormDataPart("model", "whisper-1")
+                .build()
+            val req = Request.Builder()
+                .url("https://api.openai.com/v1/audio/transcriptions")
+                .addHeader("Authorization", "Bearer $apiKey")
+                .post(multipart)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val bodyStr = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error("HTTP ${resp.code}: ${bodyStr.take(200)}")
+                JSONObject(bodyStr).optString("text").trim()
+            }
+        }
+    }
+
     override suspend fun sendVideoFileWithPrompt(
         videoBytes: ByteArray,
         fileName: String,
         frames: List<ByteArray>,
         durationMs: Long,
-        prompt: String
+        prompt: String,
+        audioWavBytes: ByteArray
     ) {
-        if (frames.isEmpty()) {
-            _events.emit(AiClientEvent.Error("Could not extract frames from $fileName"))
+        val apiKey = lastSettings?.openAiApiKey?.trim().orEmpty()
+        val audioTranscript = if (audioWavBytes.isNotEmpty() && apiKey.isNotBlank()) {
+            transcribeAudioWithWhisper(audioWavBytes, "$fileName.wav", apiKey).getOrNull()?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        if (frames.isEmpty() && audioTranscript == null) {
+            _events.emit(AiClientEvent.Error("Could not extract frames or audio from $fileName"))
+            return
+        }
+        if (frames.isEmpty() && audioTranscript != null) {
+            sendTextPrompt("Smart-glasses video ($fileName) audio track transcript:\n\"$audioTranscript\"\n\n$prompt", null)
             return
         }
         val ws = ensureConnected() ?: return
         val secLabel = if (durationMs > 0) "${(durationMs / 1000.0).toInt().coerceAtLeast(1)}s" else "unknown length"
+        val audioNote = if (audioTranscript != null) "\nAudio track transcript: \"$audioTranscript\"" else ""
         val content = JSONArray().apply {
             frames.forEach { jpeg ->
                 val b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP)
@@ -338,7 +355,7 @@ class OpenAiRealtimeClient : AiVoiceVisionClient {
             }
             put(JSONObject().apply {
                 put("type", "input_text")
-                put("text", "These ${frames.size} keyframes span a $secLabel smart-glasses video ($fileName). $prompt")
+                put("text", "These ${frames.size} keyframes span a $secLabel smart-glasses video ($fileName).$audioNote\n$prompt")
             })
         }
         val item = JSONObject().apply {

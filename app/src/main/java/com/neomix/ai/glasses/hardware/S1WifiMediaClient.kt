@@ -626,8 +626,9 @@ class S1WifiMediaClient(private val context: Context) {
         if (hadActiveWifi) {
             DebugLogger.i(LogCategory.WIFI, "Closing active glasses Wi-Fi Direct session (no HTTP cmd=3036)")
         }
-        // Cancel any lingering directory/probe HTTP calls so they do not hold sockets after Wi-Fi closes
+        // Cancel lingering HTTP calls and evict keep-alive sockets so the glasses server releases cleanly
         runCatching { client.dispatcher.cancelAll() }
+        runCatching { client.connectionPool.evictAll() }
         activeNetworkCallback?.let { cb ->
             runCatching { connectivityManager.unregisterNetworkCallback(cb) }
         }

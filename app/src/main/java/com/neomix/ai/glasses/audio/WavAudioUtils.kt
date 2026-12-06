@@ -71,11 +71,8 @@ object WavAudioUtils {
             return null
         }
 
-        val monoPcm = when (bitsPerSample) {
-            16 -> extractMonoFromPcm16(wavBytes, dataStart, dataSize, channels)
-            8 -> extractMonoFromPcm8(wavBytes, dataStart, dataSize, channels)
-            else -> return null
-        }
+        val monoPcm = extractMonoFromPcm(wavBytes, dataStart, dataSize, channels, bitsPerSample)
+            ?: return null
 
         if (monoPcm.isEmpty()) return null
         return if (targetSampleRate != null && targetSampleRate != sampleRate) {
@@ -83,6 +80,40 @@ object WavAudioUtils {
         } else {
             DecodedPcm(monoPcm, sampleRate)
         }
+    }
+
+    fun extractMonoFromPcm(
+        bytes: ByteArray,
+        start: Int = 0,
+        size: Int = bytes.size - start,
+        channels: Int = 1,
+        bitsPerSample: Int = 16
+    ): ByteArray? = when (bitsPerSample) {
+        16 -> extractMonoFromPcm16(bytes, start, size, channels)
+        8 -> extractMonoFromPcm8(bytes, start, size, channels)
+        else -> null
+    }
+
+    /** Wraps 16-bit little-endian mono PCM into a standard 44-byte RIFF/WAVE container. */
+    fun encodeMonoPcm16ToWav(pcm16Mono: ByteArray, sampleRate: Int = 16_000): ByteArray {
+        val dataSize = pcm16Mono.size
+        val byteRate = sampleRate * 2
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(36 + dataSize)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16) // PCM fmt chunk size
+            putShort(1.toShort()) // AudioFormat = 1 (PCM)
+            putShort(1.toShort()) // NumChannels = 1 (mono)
+            putInt(sampleRate)
+            putInt(byteRate)
+            putShort(2.toShort()) // BlockAlign = 2 bytes
+            putShort(16.toShort()) // BitsPerSample = 16
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(dataSize)
+        }.array()
+        return header + pcm16Mono
     }
 
     private fun extractMonoFromPcm16(bytes: ByteArray, start: Int, size: Int, channels: Int): ByteArray {

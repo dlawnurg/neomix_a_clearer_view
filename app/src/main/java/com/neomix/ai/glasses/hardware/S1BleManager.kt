@@ -16,6 +16,7 @@ import android.content.Context
 import android.os.Build
 import com.neomix.ai.glasses.util.DebugLogger
 import com.neomix.ai.glasses.util.LogCategory
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -112,6 +113,9 @@ class S1BleManager(private val context: Context) {
     @Volatile
     var isRefreshingGatt: Boolean = false
         private set
+
+    @Volatile
+    private var pendingInitDeferred: CompletableDeferred<Boolean>? = null
 
     private var gatt: BluetoothGatt? = null
     private var writeChar: BluetoothGattCharacteristic? = null
@@ -210,6 +214,8 @@ class S1BleManager(private val context: Context) {
             DebugLogger.i(LogCategory.BLE, "Device not bonded; createBond($address) -> $bondStarted")
         }
         DebugLogger.i(LogCategory.BLE, "Connecting GATT to $displayName ($address)...")
+        pendingInitDeferred?.complete(false)
+        pendingInitDeferred = CompletableDeferred()
         _status.update {
             it.copy(
                 connectionState = BleConnectionState.CONNECTING,
@@ -223,6 +229,21 @@ class S1BleManager(private val context: Context) {
     }
 
     fun disconnect() {
+        val current = detachGattState()
+        runCatching {
+            current?.disconnect()
+            current?.close()
+        }
+        pendingInitDeferred?.complete(false)
+        _status.update {
+            it.copy(
+                connectionState = BleConnectionState.DISCONNECTED,
+                isAiVoiceActive = false
+            )
+        }
+    }
+
+    private fun detachGattState(): BluetoothGatt? {
         val current = gatt
         gatt = null
         writeChar = null
@@ -233,9 +254,16 @@ class S1BleManager(private val context: Context) {
         if (current != null) {
             DebugLogger.i(LogCategory.BLE, "Disconnecting GATT")
         }
-        runCatching {
-            current?.disconnect()
-            current?.close()
+        return current
+    }
+
+    private suspend fun disconnectGattAndWait() {
+        val current = detachGattState()
+        pendingInitDeferred?.complete(false)
+        if (current != null) {
+            runCatching { current.disconnect() }
+            delay(180)
+            runCatching { current.close() }
         }
         _status.update {
             it.copy(
@@ -246,30 +274,38 @@ class S1BleManager(private val context: Context) {
     }
 
     fun sendHexCommand(hex: String) {
-        val rawBytes = runCatching { S1BleProtocol.hexToBytes(hex) }.getOrNull() ?: return
+        scope.launch {
+            sendHexCommandAndAwait(hex)
+        }
+    }
+
+    /** Sends [hex] over GATT under [writeMutex] and suspends until the write ACK completes. */
+    suspend fun sendHexCommandAndAwait(hex: String): Boolean {
+        val rawBytes = runCatching { S1BleProtocol.hexToBytes(hex) }.getOrNull() ?: return false
         val bytes = S1BleProtocol.appendCommandChecksum(rawBytes)
         val wireHex = S1BleProtocol.bytesToHex(bytes)
-        scope.launch {
-            writeMutex.withLock {
-                val activeGatt = gatt
-                val ch = writeChar
-                if (activeGatt == null || ch == null) {
-                    DebugLogger.w(LogCategory.BLE, "Cannot write $wireHex: glasses not connected")
-                    return@withLock
-                }
-                while (pendingWriteAck.tryReceive().isSuccess) { /* drain stale */ }
-                DebugLogger.i(LogCategory.BLE, "TX -> $wireHex")
-                val started = writeCharacteristicCompat(activeGatt, ch, bytes)
-                if (started) {
-                    val ack = kotlinx.coroutines.withTimeoutOrNull(1500L) { pendingWriteAck.receive() }
-                    if (ack != true) {
-                        DebugLogger.w(LogCategory.BLE, "Write ack status=$ack for $wireHex")
-                    } else {
-                        applyOptimisticSettingUpdate(hex.lowercase())
-                    }
+        return writeMutex.withLock {
+            val activeGatt = gatt
+            val ch = writeChar
+            if (activeGatt == null || ch == null) {
+                DebugLogger.w(LogCategory.BLE, "Cannot write $wireHex: glasses not connected")
+                return@withLock false
+            }
+            while (pendingWriteAck.tryReceive().isSuccess) { /* drain stale */ }
+            DebugLogger.i(LogCategory.BLE, "TX -> $wireHex")
+            val started = writeCharacteristicCompat(activeGatt, ch, bytes)
+            if (started) {
+                val ack = kotlinx.coroutines.withTimeoutOrNull(1500L) { pendingWriteAck.receive() }
+                if (ack != true) {
+                    DebugLogger.w(LogCategory.BLE, "Write ack status=$ack for $wireHex")
+                    false
                 } else {
-                    DebugLogger.e(LogCategory.BLE, "writeCharacteristic returned false for $wireHex")
+                    applyOptimisticSettingUpdate(hex.lowercase())
+                    true
                 }
+            } else {
+                DebugLogger.e(LogCategory.BLE, "writeCharacteristic returned false for $wireHex")
+                false
             }
         }
     }
@@ -392,11 +428,16 @@ class S1BleManager(private val context: Context) {
                 delay(100)
             }
         }
+        // Query live state first so we never accidentally toggle cmd=39 back ON if P2P teardown already closed Wi-Fi
+        if (_status.value.wifiModeEnabled && _status.value.connectionState == BleConnectionState.CONNECTED) {
+            sendHexCommandAndAwait(S1BleProtocol.Commands.QUERY_ALL_STATE)
+            delay(450)
+        }
         if (!_status.value.wifiModeEnabled) {
             DebugLogger.i(LogCategory.WIFI, "Glasses exited Wi-Fi mode cleanly (cmd=39 enabled=false)")
         } else if (_status.value.connectionState == BleConnectionState.CONNECTED) {
             DebugLogger.i(LogCategory.WIFI, "Glasses still in Wi-Fi mode; sending BLE cmd=39 toggle to exit")
-            sendHexCommand(S1BleProtocol.Commands.TOGGLE_WIFI_MODE)
+            sendHexCommandAndAwait(S1BleProtocol.Commands.TOGGLE_WIFI_MODE)
             val bleDeadline = System.currentTimeMillis() + 1_500L
             while (System.currentTimeMillis() < bleDeadline && _status.value.wifiModeEnabled) {
                 delay(100)
@@ -407,18 +448,19 @@ class S1BleManager(private val context: Context) {
             )
         }
         if (_status.value.connectionState == BleConnectionState.CONNECTED) {
-            sendHexCommand(S1BleProtocol.Commands.AI_STATE_IDLE)
+            sendHexCommandAndAwait(S1BleProtocol.Commands.AI_STATE_IDLE)
             delay(100)
-            sendHexCommand(S1BleProtocol.Commands.QUERY_ALL_STATE)
+            sendHexCommandAndAwait(S1BleProtocol.Commands.QUERY_ALL_STATE)
             delay(100)
-            sendHexCommand(S1BleProtocol.Commands.QUERY_THUMBNAIL_COUNT)
+            sendHexCommandAndAwait(S1BleProtocol.Commands.QUERY_THUMBNAIL_COUNT)
+            delay(300)
         }
     }
 
     /**
-     * Performs a brief, seamless BLE GATT disconnect + reconnect right after a Wi-Fi Direct session.
-     * On firmware 1.4.8, this re-arms the physical shutter button without interrupting Classic BT
-     * A2DP/HFP audio playback.
+     * Performs a clean BLE GATT disconnect + reconnect right after a Wi-Fi Direct session.
+     * Waits for post-connect notifications and initial state queries to finish before returning
+     * so no GATT writes collide and the physical shutter button stays armed on FW 1.4.8.
      */
     suspend fun refreshGattSessionIfConnected() {
         gattRefreshMutex.withLock {
@@ -435,19 +477,16 @@ class S1BleManager(private val context: Context) {
             isRefreshingGatt = true
             try {
                 DebugLogger.i(LogCategory.BLE, "Refreshing BLE GATT session to re-arm physical shutter button ($address)")
-                disconnect()
-                delay(450)
+                disconnectGattAndWait()
+                delay(600)
                 connect(address, name)
-                val deadline = System.currentTimeMillis() + 3_500L
-                while (System.currentTimeMillis() < deadline) {
-                    val cur = _status.value.connectionState
-                    if (cur == BleConnectionState.CONNECTED) break
-                    if (cur == BleConnectionState.DISCONNECTED && _status.value.lastError != null) break
-                    delay(100)
-                }
+                val ready = kotlinx.coroutines.withTimeoutOrNull(6_500L) {
+                    pendingInitDeferred?.await()
+                } ?: false
+                delay(150)
                 DebugLogger.i(
                     LogCategory.BLE,
-                    "Post-Wi-Fi GATT refresh complete (state=${_status.value.connectionState})"
+                    "Post-Wi-Fi GATT refresh complete (ready=$ready state=${_status.value.connectionState})"
                 )
             } finally {
                 isRefreshingGatt = false
@@ -455,9 +494,9 @@ class S1BleManager(private val context: Context) {
         }
     }
 
-    fun syncClockToGlasses() {
+    private fun buildTimeSyncHex(): String {
         val cal = Calendar.getInstance()
-        val hex = S1BleProtocol.buildTimeSyncCommand(
+        return S1BleProtocol.buildTimeSyncCommand(
             yearTwoDigits = cal.get(Calendar.YEAR) % 100,
             month = cal.get(Calendar.MONTH) + 1,
             day = cal.get(Calendar.DAY_OF_MONTH),
@@ -465,6 +504,10 @@ class S1BleManager(private val context: Context) {
             minute = cal.get(Calendar.MINUTE),
             second = cal.get(Calendar.SECOND)
         )
+    }
+
+    fun syncClockToGlasses() {
+        val hex = buildTimeSyncHex()
         DebugLogger.i(LogCategory.BLE, "Syncing phone clock to glasses ($hex)")
         sendHexCommand(hex)
     }
@@ -525,6 +568,13 @@ class S1BleManager(private val context: Context) {
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             DebugLogger.i(LogCategory.BLE, "onConnectionStateChange status=$status newState=$newState")
+            val activeGatt = this@S1BleManager.gatt
+            if (activeGatt !== gatt) {
+                // Ignore delayed callbacks from an older torn-down GATT handle so a fresh reconnect isn't clobbered.
+                DebugLogger.i(LogCategory.BLE, "Ignoring stale GATT callback (status=$status newState=$newState)")
+                runCatching { gatt.close() }
+                return
+            }
             if (status != BluetoothGatt.GATT_SUCCESS && newState != BluetoothProfile.STATE_CONNECTED) {
                 this@S1BleManager.gatt = null
                 writeChar = null
@@ -533,6 +583,7 @@ class S1BleManager(private val context: Context) {
                 runCatching { gatt.close() }
                 val err = "Disconnected (GATT status $status)"
                 DebugLogger.e(LogCategory.BLE, err)
+                pendingInitDeferred?.complete(false)
                 _status.update {
                     it.copy(
                         connectionState = BleConnectionState.DISCONNECTED,
@@ -551,6 +602,7 @@ class S1BleManager(private val context: Context) {
                 mainNotifyChar = null
                 thumbNotifyChar = null
                 runCatching { gatt.close() }
+                pendingInitDeferred?.complete(false)
                 DebugLogger.w(LogCategory.BLE, "GATT disconnected cleanly")
                 _status.update { it.copy(connectionState = BleConnectionState.DISCONNECTED) }
                 _isAudioRecording.value = false
@@ -558,14 +610,17 @@ class S1BleManager(private val context: Context) {
         }
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            if (this@S1BleManager.gatt !== gatt) return
             DebugLogger.i(LogCategory.BLE, "MTU changed to $mtu (status=$status), discovering services")
             gatt.discoverServices()
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (this@S1BleManager.gatt !== gatt) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 val err = "Service discovery failed ($status)"
                 DebugLogger.e(LogCategory.BLE, err)
+                pendingInitDeferred?.complete(false)
                 _status.update { it.copy(lastError = err) }
                 return
             }
@@ -573,6 +628,7 @@ class S1BleManager(private val context: Context) {
             if (service == null) {
                 val err = "S1 service (0000aa12) not found; available=${gatt.services.map { it.uuid }}"
                 DebugLogger.e(LogCategory.BLE, err)
+                pendingInitDeferred?.complete(false)
                 _status.update { it.copy(lastError = "S1 Glasses BLE service (0000aa12) not found") }
                 return
             }
@@ -599,15 +655,16 @@ class S1BleManager(private val context: Context) {
                 }
 
                 delay(200)
-                sendHexCommand(S1BleProtocol.Commands.QUERY_ALL_STATE)
-                delay(150)
-                sendHexCommand(S1BleProtocol.Commands.QUERY_BATTERY)
-                delay(150)
-                sendHexCommand(S1BleProtocol.Commands.QUERY_FIRMWARE_VERSION)
-                delay(150)
-                syncClockToGlasses()
-                delay(150)
-                sendHexCommand(S1BleProtocol.Commands.QUERY_THUMBNAIL_COUNT)
+                sendHexCommandAndAwait(S1BleProtocol.Commands.QUERY_ALL_STATE)
+                delay(120)
+                sendHexCommandAndAwait(S1BleProtocol.Commands.QUERY_BATTERY)
+                delay(120)
+                sendHexCommandAndAwait(S1BleProtocol.Commands.QUERY_FIRMWARE_VERSION)
+                delay(120)
+                sendHexCommandAndAwait(buildTimeSyncHex())
+                delay(120)
+                sendHexCommandAndAwait(S1BleProtocol.Commands.QUERY_THUMBNAIL_COUNT)
+                pendingInitDeferred?.complete(true)
             }
         }
 
