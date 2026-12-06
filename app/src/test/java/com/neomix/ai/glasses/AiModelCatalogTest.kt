@@ -24,10 +24,10 @@ class AiModelCatalogTest {
 
     @Test
     fun `gemini catalog contains expected curated models`() {
-        val text = AiModelCatalog.modelsFor(AiProviderType.GEMINI_LIVE, AiModelCategory.TEXT).map { it.id }
-        assertTrue(text.contains("gemini-2.5-flash"))
-        assertTrue(text.contains("gemini-2.5-pro"))
-        assertTrue(text.contains("gemini-2.5-flash-lite"))
+        val image = AiModelCatalog.modelsFor(AiProviderType.GEMINI_LIVE, AiModelCategory.IMAGE).map { it.id }
+        assertTrue(image.contains("gemini-2.5-flash"))
+        assertTrue(image.contains("gemini-2.5-pro"))
+        assertTrue(image.contains("gemini-2.5-flash-lite"))
     }
 
     @Test
@@ -53,6 +53,14 @@ class AiModelCatalogTest {
     }
 
     @Test
+    fun `gemini TEXT catalog only contains Live-capable models`() {
+        val text = AiModelCatalog.modelsFor(AiProviderType.GEMINI_LIVE, AiModelCategory.TEXT).map { it.id }
+        assertTrue(text.isNotEmpty())
+        assertTrue(text.all { it.contains("live", ignoreCase = true) || it.contains("native-audio") })
+        assertTrue("Standard chat model must not appear in Live catalog", !text.contains("gemini-2.5-flash"))
+    }
+
+    @Test
     fun `defaultIdFor falls back to CUSTOM for unknown model`() {
         assertEquals(
             AiModelCatalog.CUSTOM_PICK,
@@ -60,7 +68,7 @@ class AiModelCatalogTest {
         )
         assertEquals(
             "gemini-2.5-flash",
-            AiModelCatalog.defaultIdFor(AiProviderType.GEMINI_LIVE, AiModelCategory.TEXT, "gemini-2.5-flash")
+            AiModelCatalog.defaultIdFor(AiProviderType.GEMINI_LIVE, AiModelCategory.IMAGE, "gemini-2.5-flash")
         )
     }
 }

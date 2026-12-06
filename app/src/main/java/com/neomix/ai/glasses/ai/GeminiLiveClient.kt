@@ -113,8 +113,9 @@ class GeminiLiveClient : AiVoiceVisionClient {
         activityActive = false
         sentAudioChunks = 0
 
-        // Live WS uses the per-category text model when set (falls back to the legacy geminiModel).
-        val modelName = settings.geminiTextModel.trim().ifBlank { settings.geminiModel.trim() }.let {
+        // Live WS only accepts Live-capable model names (e.g. *-native-audio-preview, *-live-*);
+        // standard flash models are rejected with WS 1008. Keep using the dedicated Live model here.
+        val modelName = settings.geminiModel.trim().let {
             if (it.startsWith("models/")) it else "models/$it"
         }
         DebugLogger.i(LogCategory.AI, "Opening Gemini Live WS model=$modelName")

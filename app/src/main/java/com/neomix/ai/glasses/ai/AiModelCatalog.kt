@@ -31,6 +31,12 @@ object AiModelCatalog {
 
     const val CUSTOM_PICK = "__custom__"
 
+    private val geminiLive = listOf(
+        AiCatalogModel("gemini-2.5-flash-native-audio-preview-09-2025", AiModelTier.BUDGET, "Live voice (current)"),
+        AiCatalogModel("gemini-2.5-flash-native-audio-preview-12-2025", AiModelTier.BUDGET, "Live voice (newest preview)"),
+        AiCatalogModel("gemini-2.0-flash-live-001", AiModelTier.BUDGET, "Live voice (older)")
+    )
+
     private val gemini = mapOf(
         AiModelCategory.IMAGE to listOf(
             AiCatalogModel("gemini-2.5-flash-lite", AiModelTier.BUDGET, "Cheap vision"),
@@ -38,12 +44,7 @@ object AiModelCatalog {
             AiCatalogModel("gemini-2.0-flash", AiModelTier.BUDGET, "Older multimodal"),
             AiCatalogModel("gemini-2.5-pro", AiModelTier.PREMIUM, "Best quality")
         ),
-        AiModelCategory.TEXT to listOf(
-            AiCatalogModel("gemini-2.5-flash-lite", AiModelTier.BUDGET, "Cheapest chat"),
-            AiCatalogModel("gemini-2.5-flash", AiModelTier.BUDGET, "Balanced"),
-            AiCatalogModel("gemini-2.0-flash", AiModelTier.BUDGET, "Older"),
-            AiCatalogModel("gemini-2.5-pro", AiModelTier.PREMIUM, "Deepest reasoning")
-        ),
+        AiModelCategory.TEXT to geminiLive,
         AiModelCategory.AUDIO to listOf(
             AiCatalogModel("gemini-2.5-flash-lite", AiModelTier.BUDGET, "Cheapest audio"),
             AiCatalogModel("gemini-2.5-flash", AiModelTier.BUDGET, "Native audio"),

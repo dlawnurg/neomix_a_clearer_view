@@ -965,13 +965,18 @@ fun AiSetupScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     AiModelDropdown(
-                        label = "Live Chat Model",
+                        label = "Live Voice Model",
                         provider = s.aiProvider,
                         category = com.neomix.ai.glasses.ai.AiModelCategory.TEXT,
-                        currentModel = s.geminiTextModel.ifBlank { s.geminiModel },
-                        onModelSelected = { picked ->
-                            onUpdateSettings { it.copy(geminiTextModel = picked, geminiModel = picked) }
-                        }
+                        currentModel = s.geminiModel,
+                        onModelSelected = { picked -> onUpdateSettings { it.copy(geminiModel = picked) } }
+                    )
+                    AiModelDropdown(
+                        label = "Chat / Text Model (REST)",
+                        provider = s.aiProvider,
+                        category = com.neomix.ai.glasses.ai.AiModelCategory.IMAGE,
+                        currentModel = s.geminiTextModel,
+                        onModelSelected = { picked -> onUpdateSettings { it.copy(geminiTextModel = picked) } }
                     )
                     AiModelDropdown(
                         label = "Vision / Photo Model",
