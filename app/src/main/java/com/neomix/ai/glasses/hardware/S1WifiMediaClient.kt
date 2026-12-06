@@ -109,6 +109,8 @@ class S1WifiMediaClient(private val context: Context) {
     private var p2pGroupOwnerIp: String? = null
     @Volatile
     private var lastConnectedHost: String = BASE_URL
+    @Volatile
+    private var lastBoundP2pIp: String? = null
 
     /** Returns true when a bound P2P network or local 192.168.49.x P2P interface is currently active. */
     fun isP2pConnected(): Boolean =
@@ -139,6 +141,14 @@ class S1WifiMediaClient(private val context: Context) {
             .readTimeout(60, TimeUnit.SECONDS)
             .followRedirects(false)
             .followSslRedirects(false)
+            // Tiny Novatek camera httpd servers handle Connection: close cleanly instead of holding keep-alive slots hostage
+            .addNetworkInterceptor { chain ->
+                chain.proceed(
+                    chain.request().newBuilder()
+                        .header("Connection", "close")
+                        .build()
+                )
+            }
         if (network != null) {
             builder.socketFactory(network.socketFactory)
         } else if (localP2pAddr != null) {
@@ -391,24 +401,24 @@ class S1WifiMediaClient(private val context: Context) {
 
                 startPeerDiscovery(attempt = 1)
 
-                // Periodic poll fallback for devices where sticky/delayed broadcasts lag
+                // Periodic poll + rediscovery fallback so slower P2P beacons (>6s) are still caught
                 kotlinx.coroutines.CoroutineScope(cont.context).launch {
-                    delay(2_500L)
-                    if (!finished.get() && !connectStarted.get()) {
-                        runCatching {
-                            manager.requestPeers(channel) { list -> inspectPeers(list.deviceList) }
-                        }
-                    }
-                    delay(3_500L)
-                    if (!finished.get() && !connectStarted.get()) {
-                        DebugLogger.i(LogCategory.WIFI, "Retrying Wi-Fi P2P discoverPeers...")
-                        runCatching { manager.discoverPeers(channel, null) }
-                    }
-                    while (!finished.get()) {
-                        delay(1_500L)
+                    var elapsedMs = 0L
+                    while (!finished.get() && elapsedMs < 24_000L) {
+                        delay(2_500L)
+                        elapsedMs += 2_500L
+                        if (finished.get()) break
                         if (connectStarted.get()) {
                             runCatching {
                                 manager.requestConnectionInfo(channel) { info -> handleP2pInfo(info) }
+                            }
+                        } else {
+                            runCatching {
+                                manager.requestPeers(channel) { list -> inspectPeers(list.deviceList) }
+                            }
+                            if (elapsedMs % 5_000L == 0L && !connectStarted.get() && !finished.get()) {
+                                DebugLogger.i(LogCategory.WIFI, "Retrying Wi-Fi P2P discoverPeers (${elapsedMs / 1000}s)...")
+                                runCatching { manager.discoverPeers(channel, null) }
                             }
                         }
                     }
@@ -509,10 +519,16 @@ class S1WifiMediaClient(private val context: Context) {
             }
         }
         val localP2pAddr = findLocalP2pAddress()
-        if (p2pNet == null && localP2pAddr != null) {
-            DebugLogger.i(LogCategory.WIFI, "Binding HTTP sockets to local P2P IP ${localP2pAddr.hostAddress}")
+        val localIp = localP2pAddr?.hostAddress
+        if (p2pNet == boundNetwork && localIp == lastBoundP2pIp && (p2pNet != null || localIp != null)) {
+            return
         }
+        if (p2pNet == null && localP2pAddr != null) {
+            DebugLogger.i(LogCategory.WIFI, "Binding HTTP sockets to local P2P IP $localIp")
+        }
+        runCatching { client.connectionPool.evictAll() }
         boundNetwork = p2pNet
+        lastBoundP2pIp = localIp
         client = buildClient(p2pNet, localP2pAddr)
     }
 
@@ -634,6 +650,7 @@ class S1WifiMediaClient(private val context: Context) {
         }
         activeNetworkCallback = null
         boundNetwork = null
+        lastBoundP2pIp = null
         p2pGroupOwnerIp = null
         val manager = wifiP2pManager
         val channel = p2pChannel
@@ -670,6 +687,7 @@ class S1WifiMediaClient(private val context: Context) {
         }
         activeNetworkCallback = null
         boundNetwork = null
+        lastBoundP2pIp = null
         p2pGroupOwnerIp = null
         val manager = wifiP2pManager
         val channel = p2pChannel
@@ -732,33 +750,35 @@ class S1WifiMediaClient(private val context: Context) {
 
         val targetHost = reachableBaseUrl ?: candidateHosts().first()
         lastConnectedHost = targetHost
-        for (dir in MEDIA_DIRS) {
-            val dirUrl = "$targetHost/$dir"
-            runCatching {
-                val html = executeGet(dirUrl)
-                if (reachableBaseUrl == null) reachableBaseUrl = targetHost
-                DebugLogger.i(LogCategory.WIFI, "HTTP 200 from $dirUrl (len=${html.length}): ${html.take(180).replace("\n", " ")}")
-                val hrefRegex = Regex("""href=["']([^"']+\.(?:jpg|jpeg|png|mp4|mov|avi|wav|mp3|opus))["']""", RegexOption.IGNORE_CASE)
-                for (match in hrefRegex.findAll(html)) {
-                    val rawRef = match.groupValues[1]
-                    val fileName = rawRef.substringAfterLast('/')
-                    val url = when {
-                        rawRef.startsWith("http", ignoreCase = true) -> rawRef
-                        rawRef.startsWith("/") -> "$targetHost$rawRef"
-                        else -> "$targetHost/$dir$rawRef"
+        if (found.isEmpty()) {
+            for (dir in MEDIA_DIRS) {
+                val dirUrl = "$targetHost/$dir"
+                runCatching {
+                    val html = executeGet(dirUrl)
+                    if (reachableBaseUrl == null) reachableBaseUrl = targetHost
+                    DebugLogger.i(LogCategory.WIFI, "HTTP 200 from $dirUrl (len=${html.length}): ${html.take(180).replace("\n", " ")}")
+                    val hrefRegex = Regex("""href=["']([^"']+\.(?:jpg|jpeg|png|mp4|mov|avi|wav|mp3|opus))["']""", RegexOption.IGNORE_CASE)
+                    for (match in hrefRegex.findAll(html)) {
+                        val rawRef = match.groupValues[1]
+                        val fileName = rawRef.substringAfterLast('/')
+                        val url = when {
+                            rawRef.startsWith("http", ignoreCase = true) -> rawRef
+                            rawRef.startsWith("/") -> "$targetHost$rawRef"
+                            else -> "$targetHost/$dir$rawRef"
+                        }
+                        val lower = fileName.lowercase()
+                        found[url] = GlassesMediaItem(
+                            name = fileName,
+                            remoteUrl = url,
+                            isVideo = lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".avi"),
+                            isAudio = lower.endsWith(".wav") || lower.endsWith(".mp3") || lower.endsWith(".opus")
+                        )
                     }
-                    val lower = fileName.lowercase()
-                    found[url] = GlassesMediaItem(
-                        name = fileName,
-                        remoteUrl = url,
-                        isVideo = lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".avi"),
-                        isAudio = lower.endsWith(".wav") || lower.endsWith(".mp3") || lower.endsWith(".opus")
-                    )
+                }.onFailure { err ->
+                    val detail = "$dirUrl -> ${err.javaClass.simpleName}: ${err.message}"
+                    errors.add(detail)
+                    DebugLogger.w(LogCategory.WIFI, "Dir scan failed: $detail")
                 }
-            }.onFailure { err ->
-                val detail = "$dirUrl -> ${err.javaClass.simpleName}: ${err.message}"
-                errors.add(detail)
-                DebugLogger.w(LogCategory.WIFI, "Dir scan failed: $detail")
             }
         }
 

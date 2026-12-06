@@ -78,7 +78,9 @@ class OpenAiRealtimeClient : AiVoiceVisionClient {
         val deferred = CompletableDeferred<Boolean>()
         readyDeferred = deferred
 
-        val model = settings.openAiModel.trim().ifBlank { "gpt-4o-realtime-preview" }
+        val model = settings.openAiTextModel.trim().ifBlank {
+            settings.openAiModel.trim().ifBlank { "gpt-4o-realtime-preview" }
+        }
         val request = Request.Builder()
             .url("wss://api.openai.com/v1/realtime?model=$model")
             .addHeader("Authorization", "Bearer $apiKey")
@@ -305,7 +307,7 @@ class OpenAiRealtimeClient : AiVoiceVisionClient {
             val multipart = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
                 .addFormDataPart("file", fileName, audioBytes.toRequestBody(mime.toMediaType()))
-                .addFormDataPart("model", "whisper-1")
+                .addFormDataPart("model", lastSettings?.openAiAudioModel?.trim()?.ifBlank { null } ?: "whisper-1")
                 .build()
             val req = Request.Builder()
                 .url("https://api.openai.com/v1/audio/transcriptions")

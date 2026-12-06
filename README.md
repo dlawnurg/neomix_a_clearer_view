@@ -52,6 +52,8 @@ adb install -r releases/Neomix-A-Clearer-View-debug.apk
 
 ## Detailed Breakdown of All Features (5-Tab Interface)
 
+> **What's new:** AI models are now picked from a **built-in per-category catalog** (Vision / Chat / Audio / Video dropdowns per provider, budget models tagged and listed first, with a `Custom…` free-text fallback) — you only enter your API key. Also fixed: Wi-Fi transfers and post-capture downloads no longer fail until a glasses reboot (BLE cmd=39 toggle-parity drift is now self-correcting against the glasses' verified state).
+
 ### 1. Assistant Tab
 - **Live Status Header:** Connected device indicator, firmware version (`FW 1.4.8`), live battery percentage chip, Bluetooth audio route readout (`Glasses BT` / phone fallback), active feedback language pill, and active AI provider badge.
 - **Voice & Vision Controls:** **Ask Vision** (captures via glasses and pairs with your voice/prompt), **Voice Talk** (phone/BT mic conversation), plus one-tap **Photo**, **Video**, **Memo**, and **Sync** buttons.

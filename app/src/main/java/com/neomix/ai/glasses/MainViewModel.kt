@@ -335,7 +335,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         openedTempWifi = true
                         app.wifiClient.setSyncStatus("Connecting Wi-Fi Direct to download ${item.name}...")
-                        app.bleManager.ensureWifiModeEnabled()
+                        val wifiReady = app.bleManager.ensureWifiModeEnabled()
+                        if (!wifiReady) {
+                            app.wifiClient.setSyncError("Glasses did not enter Wi-Fi Direct mode. Please retry in a moment.")
+                            return@withLock
+                        }
                         delay(500)
                         val peer = app.bleManager.status.value.wifiSsid.ifBlank { "Neomix" }
                         if (!app.wifiClient.connectViaWifiP2p(peer, forceFresh = false)) {
@@ -345,20 +349,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     var res = app.wifiClient.downloadItem(item)
+                    if (res.isFailure && app.wifiClient.isP2pConnected()) {
+                        DebugLogger.w(LogCategory.WIFI, "Retrying HTTP download (${item.name}) on active P2P link...")
+                        delay(500)
+                        res = app.wifiClient.downloadItem(item)
+                    }
                     if (res.isFailure) {
                         val st = app.bleManager.status.value
                         if (st.connectionState == BleConnectionState.CONNECTED) {
                             DebugLogger.w(
                                 LogCategory.WIFI,
-                                "Download failed (${item.name}); refreshing Wi-Fi Direct and retrying..."
+                                "Download failed (${item.name}); tearing down P2P and retrying the whole enable->connect->download sequence..."
                             )
                             openedTempWifi = true
-                            app.bleManager.ensureWifiModeEnabled()
-                            delay(500)
-                            val peer = app.bleManager.status.value.wifiSsid.ifBlank { "Neomix" }
-                            if (app.wifiClient.connectViaWifiP2p(peer, forceFresh = true)) {
-                                delay(400)
-                                res = app.wifiClient.downloadItem(item)
+                            // Full retry: tear the local P2P group + pooled HTTP connections down so the
+                            // next attempt starts from a clean link (fixes stuck post-capture downloads).
+                            runCatching { app.wifiClient.disconnectWifiAndWait() }
+                            if (app.bleManager.ensureWifiModeEnabled()) {
+                                delay(500)
+                                val peer = app.bleManager.status.value.wifiSsid.ifBlank { "Neomix" }
+                                if (app.wifiClient.connectViaWifiP2p(peer, forceFresh = true)) {
+                                    delay(400)
+                                    res = app.wifiClient.downloadItem(item)
+                                }
                             }
                         }
                     }

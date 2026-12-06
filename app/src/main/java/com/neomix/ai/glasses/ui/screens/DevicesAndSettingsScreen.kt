@@ -57,6 +57,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -960,12 +964,35 @@ fun AiSetupScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
-                        value = s.geminiModel,
-                        onValueChange = { v -> onUpdateSettings { it.copy(geminiModel = v) } },
-                        label = { Text("Gemini Live Model") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                    AiModelDropdown(
+                        label = "Live Chat Model",
+                        provider = s.aiProvider,
+                        category = com.neomix.ai.glasses.ai.AiModelCategory.TEXT,
+                        currentModel = s.geminiTextModel.ifBlank { s.geminiModel },
+                        onModelSelected = { picked ->
+                            onUpdateSettings { it.copy(geminiTextModel = picked, geminiModel = picked) }
+                        }
+                    )
+                    AiModelDropdown(
+                        label = "Vision / Photo Model",
+                        provider = s.aiProvider,
+                        category = com.neomix.ai.glasses.ai.AiModelCategory.IMAGE,
+                        currentModel = s.geminiVisionModel,
+                        onModelSelected = { picked -> onUpdateSettings { it.copy(geminiVisionModel = picked) } }
+                    )
+                    AiModelDropdown(
+                        label = "Audio Memo Model",
+                        provider = s.aiProvider,
+                        category = com.neomix.ai.glasses.ai.AiModelCategory.AUDIO,
+                        currentModel = s.geminiAudioModel,
+                        onModelSelected = { picked -> onUpdateSettings { it.copy(geminiAudioModel = picked) } }
+                    )
+                    AiModelDropdown(
+                        label = "Video Analysis Model",
+                        provider = s.aiProvider,
+                        category = com.neomix.ai.glasses.ai.AiModelCategory.VIDEO,
+                        currentModel = s.geminiVideoModel,
+                        onModelSelected = { picked -> onUpdateSettings { it.copy(geminiVideoModel = picked) } }
                     )
                 }
 
@@ -978,12 +1005,35 @@ fun AiSetupScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
-                        value = s.openAiModel,
-                        onValueChange = { v -> onUpdateSettings { it.copy(openAiModel = v) } },
-                        label = { Text("OpenAI Realtime Model") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                    AiModelDropdown(
+                        label = "Realtime Chat Model",
+                        provider = s.aiProvider,
+                        category = com.neomix.ai.glasses.ai.AiModelCategory.TEXT,
+                        currentModel = s.openAiTextModel.ifBlank { s.openAiModel },
+                        onModelSelected = { picked ->
+                            onUpdateSettings { it.copy(openAiTextModel = picked, openAiModel = picked) }
+                        }
+                    )
+                    AiModelDropdown(
+                        label = "Vision / Photo Model",
+                        provider = s.aiProvider,
+                        category = com.neomix.ai.glasses.ai.AiModelCategory.IMAGE,
+                        currentModel = s.openAiVisionModel,
+                        onModelSelected = { picked -> onUpdateSettings { it.copy(openAiVisionModel = picked) } }
+                    )
+                    AiModelDropdown(
+                        label = "Transcription / TTS Model",
+                        provider = s.aiProvider,
+                        category = com.neomix.ai.glasses.ai.AiModelCategory.AUDIO,
+                        currentModel = s.openAiAudioModel,
+                        onModelSelected = { picked -> onUpdateSettings { it.copy(openAiAudioModel = picked) } }
+                    )
+                    AiModelDropdown(
+                        label = "Video Analysis Model",
+                        provider = s.aiProvider,
+                        category = com.neomix.ai.glasses.ai.AiModelCategory.VIDEO,
+                        currentModel = s.openAiVideoModel,
+                        onModelSelected = { picked -> onUpdateSettings { it.copy(openAiVideoModel = picked) } }
                     )
                 }
 
@@ -1003,19 +1053,26 @@ fun AiSetupScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
-                        value = s.customSttModel,
-                        onValueChange = { v -> onUpdateSettings { it.copy(customSttModel = v) } },
-                        label = { Text("STT Model (e.g. whisper-1)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                    AiModelDropdown(
+                        label = "Chat Model",
+                        provider = s.aiProvider,
+                        category = com.neomix.ai.glasses.ai.AiModelCategory.TEXT,
+                        currentModel = s.customChatModel,
+                        onModelSelected = { picked -> onUpdateSettings { it.copy(customChatModel = picked) } }
                     )
-                    OutlinedTextField(
-                        value = s.customVisionModel,
-                        onValueChange = { v -> onUpdateSettings { it.copy(customVisionModel = v) } },
-                        label = { Text("Vision Chat Model (e.g. gpt-4o-mini)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                    AiModelDropdown(
+                        label = "Vision Model",
+                        provider = s.aiProvider,
+                        category = com.neomix.ai.glasses.ai.AiModelCategory.IMAGE,
+                        currentModel = s.customVisionModel,
+                        onModelSelected = { picked -> onUpdateSettings { it.copy(customVisionModel = picked) } }
+                    )
+                    AiModelDropdown(
+                        label = "STT / TTS Model",
+                        provider = s.aiProvider,
+                        category = com.neomix.ai.glasses.ai.AiModelCategory.AUDIO,
+                        currentModel = s.customSttModel,
+                        onModelSelected = { picked -> onUpdateSettings { it.copy(customSttModel = picked) } }
                     )
                     OutlinedTextField(
                         value = s.customTtsModel,
@@ -1222,5 +1279,102 @@ fun AiSetupScreen(
         }
 
         GlassesUsageGuideCard(initiallyExpanded = false)
+    }
+}
+
+/**
+ * Per-category AI model picker backed by [com.neomix.ai.glasses.ai.AiModelCatalog].
+ * Budget models are listed first; a "Custom…" entry reveals a free-text field.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AiModelDropdown(
+    label: String,
+    provider: AiProviderType,
+    category: com.neomix.ai.glasses.ai.AiModelCategory,
+    currentModel: String,
+    onModelSelected: (String) -> Unit
+) {
+    val catalog = com.neomix.ai.glasses.ai.AiModelCatalog.modelsFor(provider, category)
+    var expanded by remember { mutableStateOf(false) }
+    var customMode by remember(currentModel) {
+        mutableStateOf(
+            currentModel.isNotBlank() && catalog.none { it.id == currentModel }
+        )
+    }
+    var customText by remember(currentModel) { mutableStateOf(currentModel) }
+
+    val selectedId = if (customMode) {
+        com.neomix.ai.glasses.ai.AiModelCatalog.CUSTOM_PICK
+    } else {
+        com.neomix.ai.glasses.ai.AiModelCatalog.defaultIdFor(provider, category, currentModel)
+    }
+    val displayText = if (customMode) customText else selectedId
+
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = it },
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        OutlinedTextField(
+            value = displayText,
+            onValueChange = {},
+            readOnly = true,
+            label = { Text(label) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .menuAnchor()
+        )
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            catalog.forEach { model ->
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(
+                                model.id,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (model.id == selectedId && !customMode) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                            Text(
+                                "${model.tier.label}" + if (model.note.isNotBlank()) " · ${model.note}" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeoColors.TextMuted
+                            )
+                        }
+                    },
+                    onClick = {
+                        customMode = false
+                        onModelSelected(model.id)
+                        expanded = false
+                    }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Custom…", fontWeight = FontWeight.SemiBold) },
+                onClick = {
+                    customMode = true
+                    customText = ""
+                    expanded = false
+                }
+            )
+        }
+    }
+
+    if (customMode) {
+        OutlinedTextField(
+            value = customText,
+            onValueChange = {
+                customText = it
+                onModelSelected(it.trim())
+            },
+            label = { Text("Custom $label model ID") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }

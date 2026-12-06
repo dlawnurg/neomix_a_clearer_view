@@ -113,7 +113,8 @@ class GeminiLiveClient : AiVoiceVisionClient {
         activityActive = false
         sentAudioChunks = 0
 
-        val modelName = settings.geminiModel.trim().let {
+        // Live WS uses the per-category text model when set (falls back to the legacy geminiModel).
+        val modelName = settings.geminiTextModel.trim().ifBlank { settings.geminiModel.trim() }.let {
             if (it.startsWith("models/")) it else "models/$it"
         }
         DebugLogger.i(LogCategory.AI, "Opening Gemini Live WS model=$modelName")
@@ -464,7 +465,7 @@ class GeminiLiveClient : AiVoiceVisionClient {
 
         _events.emit(AiClientEvent.StateChanged(AiConnectionState.THINKING, "Transcribing $fileName..."))
         val mimeType = WavAudioUtils.inferAudioMimeType(fileName)
-        val restModel = preferredGeminiRestModel(settings)
+        val restModel = preferredGeminiRestModel(settings, com.neomix.ai.glasses.ai.AiModelCategory.AUDIO)
         val parts = JSONArray().apply {
             put(JSONObject().put("inlineData", JSONObject().apply {
                 put("mimeType", mimeType)
@@ -518,7 +519,7 @@ class GeminiLiveClient : AiVoiceVisionClient {
         }
 
         _events.emit(AiClientEvent.StateChanged(AiConnectionState.THINKING, "Analyzing video & audio $fileName..."))
-        val restModel = preferredGeminiRestModel(settings)
+        val restModel = preferredGeminiRestModel(settings, com.neomix.ai.glasses.ai.AiModelCategory.VIDEO)
         val mimeType = when (fileName.substringAfterLast('.', "").lowercase()) {
             "mov" -> "video/quicktime"
             "avi" -> "video/x-msvideo"
@@ -604,8 +605,15 @@ class GeminiLiveClient : AiVoiceVisionClient {
         _events.emit(AiClientEvent.StateChanged(AiConnectionState.ERROR, err))
     }
 
-    private fun preferredGeminiRestModel(settings: AppSettings?): String {
-        val m = settings?.geminiModel?.trim().orEmpty()
+    private fun preferredGeminiRestModel(settings: AppSettings?, category: com.neomix.ai.glasses.ai.AiModelCategory? = null): String {
+        val perCategory = when (category) {
+            com.neomix.ai.glasses.ai.AiModelCategory.AUDIO -> settings?.geminiAudioModel?.trim()
+            com.neomix.ai.glasses.ai.AiModelCategory.VIDEO -> settings?.geminiVideoModel?.trim()
+            com.neomix.ai.glasses.ai.AiModelCategory.IMAGE -> settings?.geminiVisionModel?.trim()
+            else -> null
+        }
+        val m = perCategory?.takeIf { it.isNotBlank() }
+            ?: settings?.geminiModel?.trim().orEmpty()
         return if (m.isBlank() || m.contains("native-audio", ignoreCase = true) || m.contains("live", ignoreCase = true)) {
             "gemini-2.5-flash"
         } else {

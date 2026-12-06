@@ -226,7 +226,9 @@ class CustomPipelineClient : AiVoiceVisionClient {
             }
 
             val bodyJson = JSONObject().apply {
-                put("model", currentSettings.customVisionModel.ifBlank { "gpt-4o-mini" })
+                put("model", currentSettings.customChatModel.trim().ifBlank {
+                    currentSettings.customVisionModel.trim().ifBlank { "gpt-4o-mini" }
+                })
                 put("messages", messages)
                 put("max_tokens", 500)
             }

@@ -135,7 +135,14 @@ class S1BleManager(private val context: Context) {
     @Volatile
     private var isPassiveAutoConnect: Boolean = false
     private var aclReceiverRegistered: Boolean = false
+    @Volatile
     private var autoReconnectJob: Job? = null
+    @Volatile
+    private var lastWifiDisabledAtMs: Long = 0L
+
+    /** Set when a cmd=39 sequence ended without glasses-verified state; forces a verified toggle next time. */
+    @Volatile
+    private var lastWifiToggleUnverified: Boolean = false
 
     private var gatt: BluetoothGatt? = null
     private var writeChar: BluetoothGattCharacteristic? = null
@@ -549,43 +556,74 @@ class S1BleManager(private val context: Context) {
     }
 
     /**
-     * Enables camera Wi-Fi mode via BLE cmd=39 and verifies the returned toggle state.
-     * If the glasses were already in Wi-Fi mode before BLE connected (so the first cmd=39
-     * toggled Wi-Fi OFF), toggles cmd=39 once more so Wi-Fi ends ON (`enabled=true`) with a valid SSID.
+     * Sends one cmd=39 toggle and returns the glasses' REAL post-toggle Wi-Fi state from the
+     * cmd=39 notification (null when no reply arrived, e.g. lost ACK).
+     * This is the only reliable state probe: cmd=39 is a TOGGLE, so the reply reflects truth.
+     */
+    private suspend fun sendWifiToggleAndReadState(): Boolean? {
+        if (_status.value.connectionState != BleConnectionState.CONNECTED) return null
+        while (pendingWifiModeReply.tryReceive().isSuccess) { /* drain stale */ }
+        sendHexCommandAndAwait(S1BleProtocol.Commands.TOGGLE_WIFI_MODE)
+        return kotlinx.coroutines.withTimeoutOrNull(1_800L) { pendingWifiModeReply.receive() }
+    }
+
+    /**
+     * Toggles cmd=39 until the glasses CONFIRM the wanted Wi-Fi state via the actual cmd=39
+     * notification (not the app's cached flag, which can drift when an ACK is lost).
+     * Self-correcting for toggle parity: each iteration reads the true new state, so a toggle
+     * that accidentally turned Wi-Fi ON when we wanted OFF is immediately visible and flipped
+     * back on the next iteration. Up to [maxAttempts] toggles; returns true only when the
+     * glasses themselves reported the target state.
+     */
+    private suspend fun toggleWifiUntil(target: Boolean, maxAttempts: Int = 4): Boolean {
+        for (attempt in 1..maxAttempts) {
+            val actual = sendWifiToggleAndReadState()
+            if (actual == target) {
+                DebugLogger.i(LogCategory.WIFI, "cmd=39 toggle verified by glasses: wifi=$actual (attempt $attempt)")
+                return true
+            }
+            // actual == null (lost ACK) or wrong state -> keep toggling; next reply reveals parity.
+            DebugLogger.w(
+                LogCategory.WIFI,
+                "cmd=39 toggle attempt $attempt/$maxAttempts: glasses reported wifi=$actual, wanted $target; " +
+                    (if (actual == null) "ACK lost, re-toggling to re-sync parity" else "toggling again") + "..."
+            )
+            delay(if (attempt == 1) 400L else 900L)
+        }
+        // Fall back to cached status as a weak signal, but do NOT claim verified success.
+        val cached = _status.value.wifiModeEnabled
+        DebugLogger.w(LogCategory.WIFI, "cmd=39 unverified after $maxAttempts toggles; cached state=$cached")
+        lastWifiToggleUnverified = true
+        return cached == target
+    }
+
+    /**
+     * Enables camera Wi-Fi mode via BLE cmd=39 with glasses-verified state.
+     * Ignores the cached `wifiModeEnabled` flag for the decision (it can desync after a lost
+     * ACK across sessions); instead toggles and reads the true cmd=39 reply state until the
+     * glasses confirm Wi-Fi is ON, then waits for the Wi-Fi credentials (cmd=25).
      */
     suspend fun ensureWifiModeEnabled(): Boolean = wifiModeMutex.withLock {
-        var st = _status.value
-        if (st.connectionState != BleConnectionState.CONNECTED) return@withLock false
-        if (st.wifiModeEnabled && st.wifiSsid.isNotBlank()) {
-            return@withLock true
+        if (_status.value.connectionState != BleConnectionState.CONNECTED) return@withLock false
+        val sinceDisable = System.currentTimeMillis() - lastWifiDisabledAtMs
+        if (sinceDisable in 0 until 2_200L) {
+            delay(2_200L - sinceDisable)
         }
-        if (!st.wifiModeEnabled) {
-            while (pendingWifiModeReply.tryReceive().isSuccess) { /* drain stale */ }
-            sendHexCommandAndAwait(S1BleProtocol.Commands.ENABLE_WIFI_MODE)
-            val firstReply = kotlinx.coroutines.withTimeoutOrNull(1_500L) { pendingWifiModeReply.receive() }
-            if (firstReply == false) {
-                DebugLogger.w(
-                    LogCategory.WIFI,
-                    "Glasses had Wi-Fi mode ON prior to connect (cmd=39 toggled OFF); toggling cmd=39 again to enable..."
-                )
-                delay(450)
-                while (pendingWifiModeReply.tryReceive().isSuccess) { /* drain */ }
-                sendHexCommandAndAwait(S1BleProtocol.Commands.ENABLE_WIFI_MODE)
-            }
-        }
+        val verified = toggleWifiUntil(target = true)
+        if (!verified) return@withLock false
         val deadline = System.currentTimeMillis() + 8_000L
         while (System.currentTimeMillis() < deadline) {
             delay(200)
-            st = _status.value
+            val st = _status.value
             if (st.wifiModeEnabled && st.wifiSsid.isNotBlank()) return@withLock true
         }
-        st.wifiModeEnabled
+        return@withLock _status.value.wifiModeEnabled
     }
 
     /**
      * Exits camera Wi-Fi mode via BLE cmd=39 when still enabled and resets MCU capture/AI idle state.
-     * Checks the actual cmd=39 ACK so if P2P teardown already closed Wi-Fi silently (causing the
-     * toggle to turn Wi-Fi back ON), it immediately toggles cmd=39 once more back OFF.
+     * Glasses-verified symmetric to [ensureWifiModeEnabled]: toggles and reads the true cmd=39
+     * reply until Wi-Fi is confirmed OFF, so toggle parity can never drift across sessions.
      */
     suspend fun ensureWifiModeDisabled(skipHttpWait: Boolean = false) = wifiModeMutex.withLock {
         if (!skipHttpWait) {
@@ -594,32 +632,23 @@ class S1BleManager(private val context: Context) {
                 delay(100)
             }
         }
-        if (!_status.value.wifiModeEnabled) {
-            DebugLogger.i(LogCategory.WIFI, "Glasses exited Wi-Fi mode cleanly (cmd=39 enabled=false)")
-        } else if (_status.value.connectionState == BleConnectionState.CONNECTED) {
-            DebugLogger.i(LogCategory.WIFI, "Glasses still in Wi-Fi mode; sending BLE cmd=39 toggle to exit")
-            while (pendingWifiModeReply.tryReceive().isSuccess) { /* drain stale */ }
-            sendHexCommandAndAwait(S1BleProtocol.Commands.TOGGLE_WIFI_MODE)
-            val firstReply = kotlinx.coroutines.withTimeoutOrNull(1_500L) { pendingWifiModeReply.receive() }
-            if (firstReply == true) {
-                DebugLogger.w(
-                    LogCategory.WIFI,
-                    "cmd=39 toggled Wi-Fi ON (glasses had already closed Wi-Fi silently); toggling cmd=39 again to turn OFF..."
-                )
-                delay(450)
-                while (pendingWifiModeReply.tryReceive().isSuccess) { /* drain */ }
-                sendHexCommandAndAwait(S1BleProtocol.Commands.TOGGLE_WIFI_MODE)
-                kotlinx.coroutines.withTimeoutOrNull(1_500L) { pendingWifiModeReply.receive() }
+        if (_status.value.connectionState == BleConnectionState.CONNECTED) {
+            if (_status.value.wifiModeEnabled || lastWifiToggleUnverified) {
+                DebugLogger.i(LogCategory.WIFI, "Ensuring glasses Wi-Fi OFF via verified cmd=39 toggles")
+                toggleWifiUntil(target = false)
+            } else {
+                DebugLogger.i(LogCategory.WIFI, "Glasses already reported Wi-Fi OFF; no toggle needed")
             }
             val bleDeadline = System.currentTimeMillis() + 1_200L
             while (System.currentTimeMillis() < bleDeadline && _status.value.wifiModeEnabled) {
                 delay(100)
             }
-            DebugLogger.i(
-                LogCategory.WIFI,
-                "After BLE Wi-Fi close: wifiModeEnabled=${_status.value.wifiModeEnabled}"
-            )
+            DebugLogger.i(LogCategory.WIFI, "After BLE Wi-Fi close: wifiModeEnabled=${_status.value.wifiModeEnabled}")
+        } else {
+            _status.update { it.copy(wifiModeEnabled = false) }
         }
+        lastWifiDisabledAtMs = System.currentTimeMillis()
+        lastWifiToggleUnverified = false
         if (_status.value.connectionState == BleConnectionState.CONNECTED) {
             sendHexCommandAndAwait(S1BleProtocol.Commands.AI_STATE_IDLE)
             delay(100)
