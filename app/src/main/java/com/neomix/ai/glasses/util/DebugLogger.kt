@@ -40,7 +40,8 @@ object DebugLogger {
         Regex("""AIza[0-9A-Za-z_-]{10,}""") to "AIza***",
         Regex("""sk-[A-Za-z0-9_-]{10,}""") to "sk-***",
         Regex("""(?i)(Bearer\s+)[A-Za-z0-9._-]{8,}""") to "$1***",
-        Regex("""(?i)([?&]key=)[^&\s]+""") to "$1***"
+        Regex("""(?i)([?&]key=)[^&\s]+""") to "$1***",
+        Regex("""(?i)(password|passphrase|pwd|pass)\s*[=:]\s*[^\s,;)]+""") to "$1=***"
     )
     private val timeFormat = ThreadLocal.withInitial {
         SimpleDateFormat("HH:mm:ss.SSS", Locale.US)

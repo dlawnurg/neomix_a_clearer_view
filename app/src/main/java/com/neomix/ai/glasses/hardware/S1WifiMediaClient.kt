@@ -137,6 +137,8 @@ class S1WifiMediaClient(private val context: Context) {
         val builder = OkHttpClient.Builder()
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
         if (network != null) {
             builder.socketFactory(network.socketFactory)
         } else if (localP2pAddr != null) {
@@ -738,24 +740,60 @@ class S1WifiMediaClient(private val context: Context) {
         if (boundNetwork == null) {
             bindBestP2pNetworkIfPresent()
         }
-        _syncState.value = WifiSyncState.Syncing("Downloading ${item.name}...")
+        val safeName = sanitizeMediaFilename(item.name)
+        _syncState.value = WifiSyncState.Syncing("Downloading $safeName...")
         DebugLogger.i(LogCategory.WIFI, "Downloading ${item.remoteUrl}")
         runCatching {
-            val dest = File(mediaDir, item.name)
-            val req = Request.Builder().url(item.remoteUrl).build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("HTTP ${resp.code} downloading ${item.name}")
-                val body = resp.body ?: error("Empty response body")
-                dest.outputStream().use { out ->
-                    body.byteStream().copyTo(out)
+            val dest = resolveSafeMediaDest(safeName)
+            val partFile = resolveSafeMediaDest("$safeName.part")
+            val maxBytes = if (item.isVideo) 500L * 1024 * 1024 else 25L * 1024 * 1024
+            var moved = false
+            try {
+                val req = Request.Builder().url(item.remoteUrl).build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code} downloading $safeName")
+                    val body = resp.body ?: error("Empty response body")
+                    val contentLength = body.contentLength()
+                    if (contentLength > maxBytes) {
+                        error("Remote file $safeName exceeds max allowed size (${contentLength / (1024 * 1024)} MB)")
+                    }
+                    if (contentLength > 0L && contentLength > mediaDir.usableSpace) {
+                        error("Insufficient storage for $safeName")
+                    }
+                    partFile.outputStream().use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0L
+                        body.byteStream().use { input ->
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read < 0) break
+                                total += read
+                                if (total > maxBytes) {
+                                    error("Streamed download $safeName exceeded max size limit")
+                                }
+                                out.write(buf, 0, read)
+                            }
+                        }
+                    }
+                }
+                if (dest.exists() && !dest.delete()) {
+                    error("Could not overwrite existing ${dest.name}")
+                }
+                if (!partFile.renameTo(dest)) {
+                    error("Failed to finalize ${dest.name}")
+                }
+                moved = true
+            } finally {
+                if (!moved && partFile.exists()) {
+                    partFile.delete()
                 }
             }
-            DebugLogger.i(LogCategory.WIFI, "Downloaded ${item.name} (${dest.length()} bytes) -> ${dest.absolutePath}")
+            DebugLogger.i(LogCategory.WIFI, "Downloaded $safeName (${dest.length()} bytes) -> ${dest.absolutePath}")
             refreshLocalMedia()
             _syncState.value = WifiSyncState.Connected
             dest
         }.onFailure { err ->
-            val msg = "Download failed (${item.name}): ${err.javaClass.simpleName}: ${err.message}"
+            val msg = "Download failed ($safeName): ${err.javaClass.simpleName}: ${err.message}"
             DebugLogger.e(LogCategory.WIFI, msg, err)
             _syncState.value = WifiSyncState.Error(msg)
         }
@@ -784,7 +822,7 @@ class S1WifiMediaClient(private val context: Context) {
     }
 
     fun saveBlePhotoLocally(jpegBytes: ByteArray, fileName: String = "ble_${System.currentTimeMillis()}.jpg"): File {
-        val dest = File(mediaDir, fileName)
+        val dest = resolveSafeMediaDest(sanitizeMediaFilename(fileName))
         dest.writeBytes(jpegBytes)
         DebugLogger.i(LogCategory.WIFI, "Saved BLE JPEG locally: ${dest.name} (${jpegBytes.size} bytes)")
         refreshLocalMedia()
@@ -793,7 +831,7 @@ class S1WifiMediaClient(private val context: Context) {
 
     fun refreshLocalMedia() {
         val files = mediaDir.listFiles()
-            ?.filter { it.isFile }
+            ?.filter { it.isFile && !it.name.endsWith(".part") }
             ?.sortedByDescending { it.lastModified() }
             ?.map { file ->
                 val lower = file.name.lowercase()
@@ -807,6 +845,25 @@ class S1WifiMediaClient(private val context: Context) {
             }
             .orEmpty()
         _localMedia.value = files
+    }
+
+    private fun sanitizeMediaFilename(rawName: String): String {
+        val cleaned = rawName.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("""[^A-Za-z0-9._-]"""), "_")
+            .trim('.')
+        require(cleaned.isNotBlank() && cleaned != "." && cleaned != "..") {
+            "Invalid media filename: $rawName"
+        }
+        return cleaned
+    }
+
+    private fun resolveSafeMediaDest(safeName: String): File {
+        val mediaRoot = mediaDir.canonicalFile
+        val candidate = File(mediaRoot, safeName).canonicalFile
+        require(candidate.parentFile == mediaRoot) {
+            "Rejected out-of-bounds media path: $safeName"
+        }
+        return candidate
     }
 
     private fun executeGet(url: String): String {

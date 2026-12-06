@@ -156,9 +156,25 @@ class S1BleProtocolTest {
         assertTrue(!rendered.contains("secret-custom-token"))
 
         val redacted = DebugLogger.redact(
-            "URL ?key=AIzaSyDummySecretValue123456 Authorization: Bearer sk-proj-dummysecretvalue123456"
+            "URL ?key=AIzaSyDummySecretValue123456 Authorization: Bearer sk-proj-dummysecretvalue123456 password=MyWifiSecret01"
         )
         assertTrue(!redacted.contains("AIzaSyDummy"))
         assertTrue(!redacted.contains("sk-proj-dummy"))
+        assertTrue(!redacted.contains("MyWifiSecret01"))
+    }
+
+    @Test
+    fun jpegAssemblerDropsOversizedUnterminatedStream() {
+        val assembler = JpegDataAssembler()
+        val soiChunk = byteArrayOf(0xFF.toByte(), 0xD8.toByte()) + ByteArray(64)
+        assertNull(assembler.appendChunk(soiChunk))
+
+        val hugeChunk = ByteArray(JpegDataAssembler.MAX_JPEG_BYTES)
+        assertNull(assembler.appendChunk(hugeChunk))
+
+        val valid = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02, 0xFF.toByte(), 0xD9.toByte())
+        val recovered = assembler.appendChunk(valid)
+        assertNotNull(recovered)
+        assertArrayEquals(valid, recovered)
     }
 }

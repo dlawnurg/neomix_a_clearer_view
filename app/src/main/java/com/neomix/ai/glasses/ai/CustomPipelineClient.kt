@@ -3,6 +3,8 @@ package com.neomix.ai.glasses.ai
 import android.util.Base64
 import com.neomix.ai.glasses.audio.WavAudioUtils
 import com.neomix.ai.glasses.data.AppSettings
+import com.neomix.ai.glasses.util.DebugLogger
+import com.neomix.ai.glasses.util.LogCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -43,7 +45,24 @@ class CustomPipelineClient : AiVoiceVisionClient {
     override suspend fun connect(settings: AppSettings) {
         currentSettings = settings
         audioBuffer.reset()
+        val trimmedUrl = settings.customBaseUrl.trim()
+        if (trimmedUrl.startsWith("http://", ignoreCase = true) && !isLocalOrPrivateHttpHost(trimmedUrl)) {
+            DebugLogger.w(
+                LogCategory.AI,
+                "Custom base URL uses plaintext http:// for a non-LAN host; prefer https:// to protect credentials."
+            )
+        }
         _events.emit(AiClientEvent.StateChanged(AiConnectionState.READY, "Custom pipeline ready"))
+    }
+
+    private fun isLocalOrPrivateHttpHost(rawUrl: String): Boolean {
+        val host = rawUrl.removePrefix("http://").removePrefix("HTTP://")
+            .substringBefore('/').substringBefore(':').lowercase()
+        return host == "localhost" ||
+            host == "127.0.0.1" ||
+            host.startsWith("192.168.") ||
+            host.startsWith("10.") ||
+            Regex("""^172\.(1[6-9]|2\d|3[01])\.""").containsMatchIn(host)
     }
 
     override suspend fun sendPcmAudio(pcm16Bytes: ByteArray, sampleRate: Int) {

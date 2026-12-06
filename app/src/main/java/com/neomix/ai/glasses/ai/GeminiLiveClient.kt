@@ -118,6 +118,7 @@ class GeminiLiveClient : AiVoiceVisionClient {
         }
         DebugLogger.i(LogCategory.AI, "Opening Gemini Live WS model=$modelName")
 
+        // Keep the Live WebSocket auth handshake compatible while ensuring the URL is never logged.
         val wsUrl =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
         val request = Request.Builder().url(wsUrl).build()
@@ -537,19 +538,24 @@ class GeminiLiveClient : AiVoiceVisionClient {
             }
         }
 
-        // 2. Files API upload for larger videos (8..50 MB) so both audio and full motion are analyzed
+        // 2. Files API upload for larger videos (8..50 MB) so both audio and full motion are analyzed.
+        // Always delete the remote file after inference so private captures do not persist server-side.
         if (videoBytes.isNotEmpty() && videoBytes.size <= 50 * 1024 * 1024) {
-            val fileUri = uploadMediaToGeminiFilesApi(videoBytes, mimeType, fileName, apiKey)
-            if (fileUri != null) {
-                val uploadedParts = JSONArray().apply {
-                    put(JSONObject().put("fileData", JSONObject().apply {
-                        put("mimeType", mimeType)
-                        put("fileUri", fileUri)
-                    }))
-                    put(JSONObject().put("text", prompt))
-                }
-                if (runGenerateContentMultimodal(restModel, apiKey, settings, uploadedParts, "video File API ($fileName)")) {
-                    return
+            val uploaded = uploadMediaToGeminiFilesApi(videoBytes, mimeType, fileName, apiKey)
+            if (uploaded != null) {
+                try {
+                    val uploadedParts = JSONArray().apply {
+                        put(JSONObject().put("fileData", JSONObject().apply {
+                            put("mimeType", mimeType)
+                            put("fileUri", uploaded.first)
+                        }))
+                        put(JSONObject().put("text", prompt))
+                    }
+                    if (runGenerateContentMultimodal(restModel, apiKey, settings, uploadedParts, "video File API ($fileName)")) {
+                        return
+                    }
+                } finally {
+                    deleteGeminiUploadedFile(uploaded.second, apiKey)
                 }
             }
         }
@@ -618,7 +624,8 @@ class GeminiLiveClient : AiVoiceVisionClient {
                     .writeTimeout(60, TimeUnit.SECONDS)
                     .build()
                 val req = Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models/$restModel:generateContent?key=$apiKey")
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/$restModel:generateContent")
+                    .addHeader("x-goog-api-key", apiKey)
                     .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
                     .build()
                 restClient.newCall(req).execute().use { resp ->
@@ -687,34 +694,40 @@ class GeminiLiveClient : AiVoiceVisionClient {
         }
     }
 
-    /** Uploads larger MP4 clips to the Gemini Files API and waits until processing reaches ACTIVE. */
+    /**
+     * Uploads larger MP4 clips to the Gemini Files API, waits until ACTIVE, and returns `(fileUri, remoteName)`.
+     */
     private suspend fun uploadMediaToGeminiFilesApi(
         bytes: ByteArray,
         mimeType: String,
         displayName: String,
         apiKey: String
-    ): String? = withContext(Dispatchers.IO) {
+    ): Pair<String, String>? = withContext(Dispatchers.IO) {
+        var uploadedRemoteName: String? = null
         runCatching {
             val uploadClient = httpClient.newBuilder()
                 .readTimeout(90, TimeUnit.SECONDS)
                 .writeTimeout(90, TimeUnit.SECONDS)
                 .build()
             val req = Request.Builder()
-                .url("https://generativelanguage.googleapis.com/upload/v1beta/files?uploadType=media&key=$apiKey")
+                .url("https://generativelanguage.googleapis.com/upload/v1beta/files?uploadType=media")
+                .addHeader("x-goog-api-key", apiKey)
                 .addHeader("X-Goog-Upload-Protocol", "raw")
                 .addHeader("Content-Type", mimeType)
                 .post(bytes.toRequestBody(mimeType.toMediaType()))
                 .build()
-            val (fileUri, fileName) = uploadClient.newCall(req).execute().use { resp ->
+            val (fileUri, remoteName) = uploadClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("Files upload HTTP ${resp.code}: ${raw.take(180)}")
                 val fileObj = JSONObject(raw).getJSONObject("file")
                 fileObj.getString("uri") to fileObj.getString("name")
             }
+            uploadedRemoteName = remoteName
             var ready = false
             for (attempt in 0 until 15) {
                 val pollReq = Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/$fileName?key=$apiKey")
+                    .url("https://generativelanguage.googleapis.com/v1beta/$remoteName")
+                    .addHeader("x-goog-api-key", apiKey)
                     .get()
                     .build()
                 val state = uploadClient.newCall(pollReq).execute().use { r ->
@@ -729,10 +742,28 @@ class GeminiLiveClient : AiVoiceVisionClient {
             }
             if (!ready) error("Timed out waiting for Gemini file processing")
             DebugLogger.i(LogCategory.AI, "Uploaded $displayName (${bytes.size / 1024} KB) to Gemini Files API")
-            fileUri
+            fileUri to remoteName
         }.onFailure { err ->
+            uploadedRemoteName?.let { deleteGeminiUploadedFile(it, apiKey) }
             DebugLogger.w(LogCategory.AI, "Gemini Files upload fallback triggered: ${err.message}")
         }.getOrNull()
+    }
+
+    /** Deletes a temporary Gemini Files API object so private media is not retained after analysis. */
+    private suspend fun deleteGeminiUploadedFile(remoteName: String, apiKey: String) = withContext(Dispatchers.IO) {
+        if (remoteName.isBlank()) return@withContext
+        runCatching {
+            val req = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/$remoteName")
+                .addHeader("x-goog-api-key", apiKey)
+                .delete()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                DebugLogger.i(LogCategory.AI, "Deleted temporary Gemini file $remoteName (HTTP ${resp.code})")
+            }
+        }.onFailure { err ->
+            DebugLogger.w(LogCategory.AI, "Failed to delete temporary Gemini file $remoteName: ${err.message}")
+        }
     }
 
     private fun closeOpenAudioTurnIfNeeded(ws: WebSocket) {

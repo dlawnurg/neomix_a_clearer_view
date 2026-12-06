@@ -230,6 +230,10 @@ sealed interface S1BleEvent {
  * Reassembles chunked JPEG streams (SOI 0xFF 0xD8 .. EOI 0xFF 0xD9) received over BLE notifications.
  */
 class JpegDataAssembler {
+    companion object {
+        const val MAX_JPEG_BYTES = 2 * 1024 * 1024
+    }
+
     private val startMarker = byteArrayOf(0xFF.toByte(), 0xD8.toByte())
     private val endMarker = byteArrayOf(0xFF.toByte(), 0xD9.toByte())
     private var buffer: ByteArrayOutputStream? = null
@@ -242,10 +246,20 @@ class JpegDataAssembler {
         if (activeBuffer == null) {
             val startIdx = indexOf(chunk, startMarker)
             if (startIdx < 0) return null
+            val initialLen = chunk.size - startIdx
+            if (initialLen > MAX_JPEG_BYTES) {
+                buffer = null
+                return null
+            }
             buffer = ByteArrayOutputStream().apply {
-                write(chunk, startIdx, chunk.size - startIdx)
+                write(chunk, startIdx, initialLen)
             }
         } else {
+            if (activeBuffer.size() + chunk.size > MAX_JPEG_BYTES) {
+                // Drop unterminated/corrupted frames instead of growing unboundedly in RAM.
+                buffer = null
+                return null
+            }
             activeBuffer.write(chunk)
         }
 

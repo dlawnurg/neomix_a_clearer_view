@@ -24,11 +24,32 @@
 
 ---
 
-## Screenshots
+## Prebuilt APK
 
-| Assistant & Live Chat | Media Sync & Video/WAV AI | Glasses Controls | AI Setup & Languages |
-| :---: | :---: | :---: | :---: |
-| ![Assistant](docs/screenshots/01_ai_assistant.png) | ![Media](docs/screenshots/02_media_gallery.png) | ![Glasses](docs/screenshots/03_glasses_control.png) | ![Setup](docs/screenshots/04_ai_setup.png) |
+A signed debug build compiled directly from the latest `main` commit is included in the repository:
+
+- **[Download `Neomix-A-Clearer-View-debug.apk`](releases/Neomix-A-Clearer-View-debug.apk)**
+
+Install on an Android phone with USB debugging enabled:
+```bash
+adb install -r releases/Neomix-A-Clearer-View-debug.apk
+```
+
+---
+
+## App Overview (5-Tab Interface)
+
+The current interface is organized into five bottom-navigation tabs matching the live Android build:
+
+| Tab | Purpose |
+| :--- | :--- |
+| **1. Assistant** | Live device status card (BLE state, battery %, firmware, active audio route, active language badge), horizontal AI provider chip (`GEMINI LIVE`, `OPENAI`, `CUSTOM`), **Ask Vision**, **Voice Talk**, quick **Photo / Video / Memo / Sync** actions, session controls (`Stop`, `Refresh`, `Clear`), **Status** timeline, and multimodal chat input. |
+| **2. Media** | Local & remote glasses media gallery powered by Wi-Fi Direct (`192.168.49.207`), inline Media3 ExoPlayer video/WAV preview, manual sync/delete controls, and one-tap **Analyze Photo / Video / Voice Memo** actions. |
+| **3. Glasses** | Smart BLE discovery (*"Smart Glasses Found — Is this your device?"* card without noisy unrelated device clutter), hardware telemetry, Video Format (`9:16 Standard`, `9:16 Sport`, `3:4 Standard`, `3:4 Sport`) & duration, Burst count, LED brightness, Wear Detection, Voice Wake, Head-Shake / Fall detection, Touchpad gesture guide + optional **Triple-Tap → Voice Memo** toggle, and built-in quick guide. |
+| **4. Setup** | AI provider switcher (`Gemini Live`, `OpenAI Realtime`, `Custom`), encrypted API keys, model selector, editable **Feedback Language** preset + free-text language box, customizable **AI Style & Personality Prompt**, Continuous Note Mode toggle, and diagnostics/TTS settings. |
+| **5. Logs** | Real-time categorized diagnostics (`BLE`, `WIFI`, `AUDIO`, `AI`) with automatic key/password redaction and copy/export actions. |
+
+*(To display live screenshots in GitHub without stale mockups, capture screens from a physical device and save them under `docs/screenshots/`.)*
 
 ---
 
@@ -74,6 +95,7 @@ adb install -r app/build/outputs/apk/debug/Neomix-A-Clearer-View-debug.apk
 
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** — Detailed breakdown of every package, file, BLE GATT flow, Wi-Fi Direct transfer lifecycle, audio routing, and AI pipeline.
 - **[USER_MANUAL.md](USER_MANUAL.md)** — End-user setup, hardware controls, troubleshooting, and diagnostics manual.
+- **[SECURITY.md](SECURITY.md)** — Security controls, local credential encryption, API key handling, and media download safeguards.
 
 ---
 
