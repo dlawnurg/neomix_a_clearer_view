@@ -635,9 +635,17 @@ class GlassesAiOrchestrator(
             try {
                 if (!st.wifiModeEnabled || st.wifiSsid.isBlank()) {
                     wifiSessionOpened = true
-                    bleManager.ensureWifiModeEnabled()
+                    val enabled = bleManager.ensureWifiModeEnabled()
                     st = bleManager.status.value
+                    if (!enabled || !st.wifiModeEnabled) {
+                        val msg = "Glasses Wi-Fi Direct did not turn on cleanly; aborting auto-download."
+                        _statusDetail.value = msg
+                        appendMessage(AiChatMessage(role = MessageRole.SYSTEM, text = msg))
+                        return
+                    }
                     delay(500)
+                } else {
+                    wifiSessionOpened = true
                 }
 
                 val peerName = st.wifiSsid.ifBlank { "Neomix" }

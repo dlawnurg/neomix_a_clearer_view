@@ -228,6 +228,11 @@ class S1WifiMediaClient(private val context: Context) {
             }
         }
 
+        // Clear any leftover discovery or stalled INVITED connection request before starting fresh
+        runCatching { manager.stopPeerDiscovery(channel, null) }
+        runCatching { manager.cancelConnect(channel, null) }
+        delay(200)
+
         val label = targetName.ifBlank { "Neomix" }
         DebugLogger.i(LogCategory.WIFI, "Starting Wi-Fi Direct discovery for '$label'...")
         _syncState.value = WifiSyncState.Connecting("P2P: $label")
@@ -243,6 +248,9 @@ class S1WifiMediaClient(private val context: Context) {
                     receiver?.let { runCatching { context.applicationContext.unregisterReceiver(it) } }
                     receiver = null
                     runCatching { manager.stopPeerDiscovery(channel, null) }
+                    if (!ok && connectStarted.get()) {
+                        runCatching { manager.cancelConnect(channel, null) }
+                    }
                     if (ok) {
                         bindBestP2pNetworkIfPresent()
                         _syncState.value = WifiSyncState.Connected
@@ -358,11 +366,15 @@ class S1WifiMediaClient(private val context: Context) {
                                 if ((reason == WifiP2pManager.ERROR || reason == WifiP2pManager.BUSY) && attempt < 3 && !finished.get()) {
                                     DebugLogger.w(
                                         LogCategory.WIFI,
-                                        "Wi-Fi Direct discoverPeers transient failure (reason=$reason attempt=$attempt/3); retrying..."
+                                        "Wi-Fi Direct discoverPeers transient failure (reason=$reason attempt=$attempt/3); resetting P2P state & retrying..."
                                     )
                                     kotlinx.coroutines.CoroutineScope(cont.context).launch {
                                         runCatching { manager.stopPeerDiscovery(channel, null) }
-                                        delay(1_100L)
+                                        if (reason == WifiP2pManager.BUSY) {
+                                            runCatching { manager.cancelConnect(channel, null) }
+                                            runCatching { manager.removeGroup(channel, null) }
+                                        }
+                                        delay(1_200L)
                                         if (!finished.get() && !connectStarted.get()) {
                                             startPeerDiscovery(attempt + 1)
                                         }
@@ -406,11 +418,16 @@ class S1WifiMediaClient(private val context: Context) {
                     receiver?.let { runCatching { context.applicationContext.unregisterReceiver(it) } }
                     receiver = null
                     runCatching { manager.stopPeerDiscovery(channel, null) }
+                    if (connectStarted.get() && !finished.get()) {
+                        runCatching { manager.cancelConnect(channel, null) }
+                    }
                 }
             }
         }
 
         if (connected == null) {
+            runCatching { manager.stopPeerDiscovery(channel, null) }
+            runCatching { manager.cancelConnect(channel, null) }
             setSyncError("Timed out (25s) finding/pairing Wi-Fi Direct peer '$label'. Keep glasses awake near phone.")
             return false
         }

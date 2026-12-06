@@ -236,8 +236,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 if (!st.wifiModeEnabled || st.wifiSsid.isBlank()) {
                     app.wifiClient.setSyncStatus("Enabling glasses Wi-Fi Direct via BLE...")
-                    app.bleManager.ensureWifiModeEnabled()
+                    val enabled = app.bleManager.ensureWifiModeEnabled()
                     st = app.bleManager.status.value
+                    if (!enabled || !st.wifiModeEnabled) {
+                        app.wifiClient.setSyncError("Glasses did not enter Wi-Fi Direct mode cleanly. Please tap Sync again.")
+                        return@withLock
+                    }
                     delay(500)
                 }
 

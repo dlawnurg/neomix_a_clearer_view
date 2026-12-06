@@ -115,6 +115,7 @@ class S1BleManager(private val context: Context) {
     private val gattRefreshMutex = Mutex()
     private val pendingWriteAck = Channel<Boolean>(Channel.CONFLATED)
     private val pendingDescriptorAck = Channel<Boolean>(Channel.CONFLATED)
+    private val pendingWifiModeReply = Channel<Boolean>(Channel.CONFLATED)
 
     @Volatile
     var isRefreshingGatt: Boolean = false
@@ -548,9 +549,9 @@ class S1BleManager(private val context: Context) {
     }
 
     /**
-     * Enables camera Wi-Fi mode via BLE cmd=39 only if not already active.
-     * Because cmd=39 behaves as a toggle on firmware 1.4.8, callers must use this
-     * serialized helper instead of issuing unguarded cmd=39 writes concurrently.
+     * Enables camera Wi-Fi mode via BLE cmd=39 and verifies the returned toggle state.
+     * If the glasses were already in Wi-Fi mode before BLE connected (so the first cmd=39
+     * toggled Wi-Fi OFF), toggles cmd=39 once more so Wi-Fi ends ON (`enabled=true`) with a valid SSID.
      */
     suspend fun ensureWifiModeEnabled(): Boolean = wifiModeMutex.withLock {
         var st = _status.value
@@ -559,7 +560,18 @@ class S1BleManager(private val context: Context) {
             return@withLock true
         }
         if (!st.wifiModeEnabled) {
-            enableWifiMode()
+            while (pendingWifiModeReply.tryReceive().isSuccess) { /* drain stale */ }
+            sendHexCommandAndAwait(S1BleProtocol.Commands.ENABLE_WIFI_MODE)
+            val firstReply = kotlinx.coroutines.withTimeoutOrNull(1_500L) { pendingWifiModeReply.receive() }
+            if (firstReply == false) {
+                DebugLogger.w(
+                    LogCategory.WIFI,
+                    "Glasses had Wi-Fi mode ON prior to connect (cmd=39 toggled OFF); toggling cmd=39 again to enable..."
+                )
+                delay(450)
+                while (pendingWifiModeReply.tryReceive().isSuccess) { /* drain */ }
+                sendHexCommandAndAwait(S1BleProtocol.Commands.ENABLE_WIFI_MODE)
+            }
         }
         val deadline = System.currentTimeMillis() + 8_000L
         while (System.currentTimeMillis() < deadline) {
@@ -571,8 +583,9 @@ class S1BleManager(private val context: Context) {
     }
 
     /**
-     * Exits camera Wi-Fi mode via BLE cmd=39 when still enabled and resets MCU capture/AI idle state
-     * so both app capture buttons and the camera ISP leave Wi-Fi transfer mode cleanly.
+     * Exits camera Wi-Fi mode via BLE cmd=39 when still enabled and resets MCU capture/AI idle state.
+     * Checks the actual cmd=39 ACK so if P2P teardown already closed Wi-Fi silently (causing the
+     * toggle to turn Wi-Fi back ON), it immediately toggles cmd=39 once more back OFF.
      */
     suspend fun ensureWifiModeDisabled(skipHttpWait: Boolean = false) = wifiModeMutex.withLock {
         if (!skipHttpWait) {
@@ -581,17 +594,24 @@ class S1BleManager(private val context: Context) {
                 delay(100)
             }
         }
-        // Query live state first so we never accidentally toggle cmd=39 back ON if P2P teardown already closed Wi-Fi
-        if (_status.value.wifiModeEnabled && _status.value.connectionState == BleConnectionState.CONNECTED) {
-            sendHexCommandAndAwait(S1BleProtocol.Commands.QUERY_ALL_STATE)
-            delay(450)
-        }
         if (!_status.value.wifiModeEnabled) {
             DebugLogger.i(LogCategory.WIFI, "Glasses exited Wi-Fi mode cleanly (cmd=39 enabled=false)")
         } else if (_status.value.connectionState == BleConnectionState.CONNECTED) {
             DebugLogger.i(LogCategory.WIFI, "Glasses still in Wi-Fi mode; sending BLE cmd=39 toggle to exit")
+            while (pendingWifiModeReply.tryReceive().isSuccess) { /* drain stale */ }
             sendHexCommandAndAwait(S1BleProtocol.Commands.TOGGLE_WIFI_MODE)
-            val bleDeadline = System.currentTimeMillis() + 1_500L
+            val firstReply = kotlinx.coroutines.withTimeoutOrNull(1_500L) { pendingWifiModeReply.receive() }
+            if (firstReply == true) {
+                DebugLogger.w(
+                    LogCategory.WIFI,
+                    "cmd=39 toggled Wi-Fi ON (glasses had already closed Wi-Fi silently); toggling cmd=39 again to turn OFF..."
+                )
+                delay(450)
+                while (pendingWifiModeReply.tryReceive().isSuccess) { /* drain */ }
+                sendHexCommandAndAwait(S1BleProtocol.Commands.TOGGLE_WIFI_MODE)
+                kotlinx.coroutines.withTimeoutOrNull(1_500L) { pendingWifiModeReply.receive() }
+            }
+            val bleDeadline = System.currentTimeMillis() + 1_200L
             while (System.currentTimeMillis() < bleDeadline && _status.value.wifiModeEnabled) {
                 delay(100)
             }
@@ -999,6 +1019,7 @@ class S1BleManager(private val context: Context) {
                 val enabled = valHex != "00"
                 DebugLogger.i(LogCategory.WIFI, "RX[cmd=39 wifi_mode] raw=$hex enabled=$enabled")
                 _status.update { it.copy(wifiModeEnabled = enabled) }
+                pendingWifiModeReply.trySend(enabled)
                 _events.tryEmit(S1BleEvent.WifiModeChanged(enabled))
             }
 
