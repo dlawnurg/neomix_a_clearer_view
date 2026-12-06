@@ -1145,6 +1145,37 @@ fun AiSetupScreen(
             }
         }
 
+        SectionCard(title = "AI Capture Mode") {
+            Text(
+                "What new captures (Ask Vision, auto-analyzed photos, memos, videos) are used for.",
+                style = MaterialTheme.typography.bodySmall,
+                color = NeoColors.TextMuted
+            )
+            com.neomix.ai.glasses.data.AiCaptureMode.entries.forEach { mode ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onUpdateSettings { it.copy(aiCaptureMode = mode) } }
+                        .padding(vertical = 2.dp)
+                ) {
+                    RadioButton(
+                        selected = s.aiCaptureMode == mode,
+                        onClick = { onUpdateSettings { it.copy(aiCaptureMode = mode) } }
+                    )
+                    Column {
+                        Text(mode.displayName, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            mode.description,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NeoColors.TextMuted
+                        )
+                    }
+                }
+            }
+        }
+
         SectionCard(title = "Photo & Audio Automation") {
             Text("Feedback Language (Photos, Videos & Voice Notes)", style = MaterialTheme.typography.labelLarge)
             Text(

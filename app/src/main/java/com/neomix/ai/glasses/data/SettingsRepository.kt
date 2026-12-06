@@ -31,6 +31,13 @@ enum class AudioOutputPreference(val displayName: String) {
     PHONE_SPEAKER("Phone Speaker Only")
 }
 
+/** What new glasses captures (Ask Vision / auto-analyzed photos, memos, videos) are used for. */
+enum class AiCaptureMode(val displayName: String, val description: String) {
+    DESCRIBE("Describe", "Normal AI descriptions of what you see and hear"),
+    TRANSLATE("Translate", "Extract & translate text/speech into your language"),
+    TEXT_CAPTURE("Text Capture", "Capture ALL text verbatim + short summary")
+}
+
 data class AppSettings(
     val pairedDeviceAddress: String = "",
     val pairedDeviceName: String = "",
@@ -62,6 +69,7 @@ data class AppSettings(
     val autoSyncAndDescribeNewPhotos: Boolean = true,
     val autoTranscribeAudioNotes: Boolean = true,
     val responseLanguage: String = "English",
+    val aiCaptureMode: AiCaptureMode = AiCaptureMode.DESCRIBE,
     val continuousVoiceSession: Boolean = false,
     val tripleTapStartsMemo: Boolean = false,
     val audioOutputPreference: AudioOutputPreference = AudioOutputPreference.GLASSES_WITH_FALLBACK
@@ -165,6 +173,7 @@ class SettingsRepository(private val context: Context) {
         val AUTO_SYNC_DESCRIBE_NEW = booleanPreferencesKey("auto_sync_describe_new_v2")
         val AUTO_TRANSCRIBE_AUDIO = booleanPreferencesKey("auto_transcribe_audio_notes")
         val RESPONSE_LANGUAGE = stringPreferencesKey("response_language")
+        val AI_CAPTURE_MODE = stringPreferencesKey("ai_capture_mode")
         val CONTINUOUS_VOICE = booleanPreferencesKey("continuous_voice")
         val TRIPLE_TAP_MEMO = booleanPreferencesKey("triple_tap_memo")
         val AUDIO_OUTPUT = stringPreferencesKey("audio_output")
@@ -205,6 +214,9 @@ class SettingsRepository(private val context: Context) {
             autoSyncAndDescribeNewPhotos = prefs[Keys.AUTO_SYNC_DESCRIBE_NEW] ?: defaults.autoSyncAndDescribeNewPhotos,
             autoTranscribeAudioNotes = prefs[Keys.AUTO_TRANSCRIBE_AUDIO] ?: defaults.autoTranscribeAudioNotes,
             responseLanguage = prefs[Keys.RESPONSE_LANGUAGE] ?: defaults.responseLanguage,
+            aiCaptureMode = prefs[Keys.AI_CAPTURE_MODE]
+                ?.let { runCatching { AiCaptureMode.valueOf(it) }.getOrNull() }
+                ?: defaults.aiCaptureMode,
             continuousVoiceSession = prefs[Keys.CONTINUOUS_VOICE] ?: defaults.continuousVoiceSession,
             tripleTapStartsMemo = prefs[Keys.TRIPLE_TAP_MEMO] ?: defaults.tripleTapStartsMemo,
             audioOutputPreference = prefs[Keys.AUDIO_OUTPUT]
@@ -262,6 +274,9 @@ class SettingsRepository(private val context: Context) {
                 autoSyncAndDescribeNewPhotos = prefs[Keys.AUTO_SYNC_DESCRIBE_NEW] ?: AppSettings().autoSyncAndDescribeNewPhotos,
                 autoTranscribeAudioNotes = prefs[Keys.AUTO_TRANSCRIBE_AUDIO] ?: AppSettings().autoTranscribeAudioNotes,
                 responseLanguage = prefs[Keys.RESPONSE_LANGUAGE] ?: AppSettings().responseLanguage,
+                aiCaptureMode = prefs[Keys.AI_CAPTURE_MODE]
+                    ?.let { runCatching { AiCaptureMode.valueOf(it) }.getOrNull() }
+                    ?: AiCaptureMode.DESCRIBE,
                 continuousVoiceSession = prefs[Keys.CONTINUOUS_VOICE] ?: false,
                 tripleTapStartsMemo = prefs[Keys.TRIPLE_TAP_MEMO] ?: false,
                 audioOutputPreference = prefs[Keys.AUDIO_OUTPUT]
@@ -297,6 +312,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.AUTO_SYNC_DESCRIBE_NEW] = updated.autoSyncAndDescribeNewPhotos
             prefs[Keys.AUTO_TRANSCRIBE_AUDIO] = updated.autoTranscribeAudioNotes
             prefs[Keys.RESPONSE_LANGUAGE] = updated.responseLanguage
+            prefs[Keys.AI_CAPTURE_MODE] = updated.aiCaptureMode.name
             prefs[Keys.CONTINUOUS_VOICE] = updated.continuousVoiceSession
             prefs[Keys.TRIPLE_TAP_MEMO] = updated.tripleTapStartsMemo
             prefs[Keys.AUDIO_OUTPUT] = updated.audioOutputPreference.name

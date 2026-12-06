@@ -169,6 +169,47 @@ class GlassesAiOrchestrator(
         base: String = "Analyze this photo from my smart glasses and describe what you see."
     ): String = decoratePromptWithPreferences(base)
 
+    /**
+     * Translator mode: extracts ONLY text (signs, menus, labels, screens) from captures and
+     * translates it into the app's response language. No scene/background description.
+     */
+    fun buildTranslatorPhotoPrompt(): String {
+        val lang = currentSettings.responseLanguage.trim().takeIf { it.isNotBlank() && !it.startsWith("Auto", ignoreCase = true) } ?: ""
+        return decoratePromptWithPreferences(
+            "You are a real-time translator. Look at this photo from my smart glasses and extract ONLY the " +
+                "visible text (signs, menus, labels, documents, screens). Ignore the scene and background entirely — " +
+                "do not describe what is depicted. Detect the source language automatically, then present each " +
+                "text block as: original text → translation${if (lang.isNotBlank()) " into $lang" else ""}. " +
+                "If there is no readable text, reply with exactly: No text found."
+        )
+    }
+
+    /** Translator mode for audio/video: transcribe spoken content and translate into the response language. */
+    fun buildTranslatorMediaPrompt(isVideo: Boolean): String {
+        val lang = currentSettings.responseLanguage.trim().takeIf { it.isNotBlank() && !it.startsWith("Auto", ignoreCase = true) } ?: ""
+        val kind = if (isVideo) "video (including any visible on-screen text and the audio track)" else "voice recording"
+        return decoratePromptWithPreferences(
+            "You are a real-time translator. Listen to this $kind from my smart glasses. Detect the spoken language " +
+                "automatically, transcribe the speech, and translate ALL of it${if (lang.isNotBlank()) " into $lang" else ""}. " +
+                "Output only the translation as flowing text; do not describe the environment, sounds, or scene. " +
+                "If there is no speech, reply with exactly: No speech found."
+        )
+    }
+
+    /**
+     * Text Capturer mode: captures EVERY piece of text on the picture verbatim, then adds a short summary.
+     */
+    fun buildTextCapturePrompt(): String {
+        val lang = currentSettings.responseLanguage.trim().takeIf { it.isNotBlank() && !it.startsWith("Auto", ignoreCase = true) } ?: ""
+        return decoratePromptWithPreferences(
+            "You are a precise text-capture OCR assistant. Read this photo from my smart glasses and transcribe " +
+                "ALL visible text verbatim, complete and in reading order (signs, menus, labels, documents, screens, " +
+                "handwriting). Keep the original language exactly as written — do not translate. After the full " +
+                "transcription add a section '--- Summary ---' with a 2-3 sentence summary of what was captured" +
+                (if (lang.isNotBlank()) " written in $lang" else "") + "."
+        )
+    }
+
     fun buildAudioNotePrompt(customPrompt: String? = null): String {
         val base = customPrompt?.takeIf { it.isNotBlank() }
             ?: "Transcribe this voice note accurately, then summarize the key points and any action items."
@@ -274,7 +315,11 @@ class GlassesAiOrchestrator(
     }
 
     fun capturePhotoAndAskAi(prompt: String = "What am I looking at?") {
-        val resolvedPrompt = buildPhotoFeedbackPrompt(prompt)
+        val resolvedPrompt = when (currentSettings.aiCaptureMode) {
+            com.neomix.ai.glasses.data.AiCaptureMode.TRANSLATE -> buildTranslatorPhotoPrompt()
+            com.neomix.ai.glasses.data.AiCaptureMode.TEXT_CAPTURE -> buildTextCapturePrompt()
+            else -> buildPhotoFeedbackPrompt(prompt)
+        }
         scope.launch {
             ensureAiConnected()
             _statusDetail.value = "Requesting photo from glasses..."
@@ -290,7 +335,11 @@ class GlassesAiOrchestrator(
     }
 
     fun sendPhotoToAi(jpegBytes: ByteArray, prompt: String) {
-        val resolvedPrompt = buildPhotoFeedbackPrompt(prompt)
+        val resolvedPrompt = when (currentSettings.aiCaptureMode) {
+            com.neomix.ai.glasses.data.AiCaptureMode.TRANSLATE -> buildTranslatorPhotoPrompt()
+            com.neomix.ai.glasses.data.AiCaptureMode.TEXT_CAPTURE -> buildTextCapturePrompt()
+            else -> buildPhotoFeedbackPrompt(prompt)
+        }
         scope.launch {
             ensureAiConnected()
             val preparedBytes = shrinkJpegIfLarge(jpegBytes)
@@ -307,7 +356,12 @@ class GlassesAiOrchestrator(
 
     fun sendAudioFileToAi(file: File, customPrompt: String? = null) {
         if (!file.exists()) return
-        val resolvedPrompt = buildAudioNotePrompt(customPrompt)
+        val resolvedPrompt = when {
+            customPrompt?.isNotBlank() == true -> buildAudioNotePrompt(customPrompt)
+            currentSettings.aiCaptureMode == com.neomix.ai.glasses.data.AiCaptureMode.TRANSLATE ->
+                decoratePromptWithPreferences(buildTranslatorMediaPrompt(isVideo = false))
+            else -> buildAudioNotePrompt(customPrompt)
+        }
         scope.launch {
             ensureAiConnected()
             val bytes = runCatching { file.readBytes() }.getOrElse { err ->
@@ -327,7 +381,12 @@ class GlassesAiOrchestrator(
 
     fun sendVideoFileToAi(file: File, customPrompt: String? = null) {
         if (!file.exists()) return
-        val resolvedPrompt = buildVideoAnalysisPrompt(customPrompt)
+        val resolvedPrompt = when {
+            customPrompt?.isNotBlank() == true -> buildVideoAnalysisPrompt(customPrompt)
+            currentSettings.aiCaptureMode == com.neomix.ai.glasses.data.AiCaptureMode.TRANSLATE ->
+                decoratePromptWithPreferences(buildTranslatorMediaPrompt(isVideo = true))
+            else -> buildVideoAnalysisPrompt(customPrompt)
+        }
         scope.launch {
             ensureAiConnected()
             _statusDetail.value = "Preparing video ${file.name}..."
