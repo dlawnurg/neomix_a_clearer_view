@@ -13,7 +13,8 @@ enum class AiModelCategory(val displayName: String) {
 /** Budget tier shown as a tag in the model dropdown (cheap models listed first). */
 enum class AiModelTier(val label: String) {
     BUDGET("Budget"),
-    PREMIUM("Premium")
+    PREMIUM("Premium"),
+    PREVIEW("Preview")
 }
 
 data class AiCatalogModel(
@@ -64,7 +65,7 @@ object AiModelCatalog {
         AiModelCategory.TEXT to listOf(
             AiCatalogModel("gpt-4o-mini", AiModelTier.BUDGET, "Cheap chat"),
             AiCatalogModel("gpt-4.1-mini", AiModelTier.BUDGET, "Cheap, newer"),
-            AiCatalogModel("o4-mini", AiModelTier.BUDGET, "Reasoning"),
+            AiCatalogModel("o4-mini", AiModelTier.PREVIEW, "Reasoning preview"),
             AiCatalogModel("gpt-4o", AiModelTier.PREMIUM, "Balanced"),
             AiCatalogModel("gpt-4.1", AiModelTier.PREMIUM, "Best quality")
         ),

@@ -164,8 +164,13 @@ class S1WifiMediaClient(private val context: Context) {
     private class LocalBindSocketFactory(private val localAddr: Inet4Address) : SocketFactory() {
         private val delegate = getDefault()
 
+        /**
+         * Binds the socket to the P2P interface and FAILS LOUDLY when the local IP no longer
+         * exists (stale P2P group). Silently ignoring a failed bind made sockets fall back to
+         * the default route (home Wi-Fi), which can never reach the glasses -> 6s timeouts.
+         */
         private fun prepare(s: Socket): Socket {
-            runCatching { s.bind(InetSocketAddress(localAddr, 0)) }
+            s.bind(InetSocketAddress(localAddr, 0))
             return s
         }
 
@@ -505,7 +510,7 @@ class S1WifiMediaClient(private val context: Context) {
         }.getOrNull()
     }
 
-    private fun bindBestP2pNetworkIfPresent() {
+    private fun bindBestP2pNetworkIfPresent(force: Boolean = false) {
         val networks = connectivityManager.allNetworks
         var p2pNet: Network? = null
         for (net in networks) {
@@ -520,12 +525,17 @@ class S1WifiMediaClient(private val context: Context) {
         }
         val localP2pAddr = findLocalP2pAddress()
         val localIp = localP2pAddr?.hostAddress
-        if (p2pNet == boundNetwork && localIp == lastBoundP2pIp && (p2pNet != null || localIp != null)) {
+        if (!force && p2pNet == boundNetwork && localIp == lastBoundP2pIp && (p2pNet != null || localIp != null)) {
             return
         }
         if (p2pNet == null && localP2pAddr != null) {
             DebugLogger.i(LogCategory.WIFI, "Binding HTTP sockets to local P2P IP $localIp")
         }
+        DebugLogger.i(
+            LogCategory.WIFI,
+            "HTTP P2P binding: network=${p2pNet ?: "none"} localIp=${localIp ?: "none"} " +
+                "(previous network=$boundNetwork localIp=$lastBoundP2pIp force=$force)"
+        )
         runCatching { client.connectionPool.evictAll() }
         boundNetwork = p2pNet
         lastBoundP2pIp = localIp
@@ -702,6 +712,9 @@ class S1WifiMediaClient(private val context: Context) {
     }
 
     suspend fun fetchRemoteMediaList(): Result<List<GlassesMediaItem>> = withContext(Dispatchers.IO) {
+        // Fresh P2P groups get new Network IDs / local IPs; always re-verify the HTTP binding here
+        // so the first request after connect never leaks out via the home Wi-Fi interface.
+        bindBestP2pNetworkIfPresent(force = true)
         _syncState.value = WifiSyncState.Syncing("Scanning glasses HTTP media server...")
         val hosts = candidateHosts()
         DebugLogger.i(LogCategory.WIFI, "Fetching remote media list (hosts=$hosts, boundNetwork=${boundNetwork != null})")
@@ -797,9 +810,10 @@ class S1WifiMediaClient(private val context: Context) {
     }
 
     suspend fun downloadItem(item: GlassesMediaItem): Result<File> = withContext(Dispatchers.IO) {
-        if (boundNetwork == null) {
-            bindBestP2pNetworkIfPresent()
-        }
+        // Re-verify the P2P binding against the LIVE interface list before every download:
+        // a recreated P2P group gets a new Network ID / local IP, and reusing the stale
+        // binding silently routes HTTP via the home Wi-Fi interface (6s timeout, never reaches glasses).
+        bindBestP2pNetworkIfPresent(force = true)
         val safeName = sanitizeMediaFilename(item.name)
         _syncState.value = WifiSyncState.Syncing("Downloading $safeName...")
         DebugLogger.i(LogCategory.WIFI, "Downloading ${item.remoteUrl}")
